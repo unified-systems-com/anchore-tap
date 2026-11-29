@@ -5,7 +5,6 @@ The instance and the helpers are the collector run tests'; the payloads are spec
 Anchore's OpenAPI file (2.20.0), not recorded from an instance.
 """
 
-import types
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -15,7 +14,6 @@ import tap_plugin.computing_core.models as computing  # noqa: F401 — trigger m
 from tap_plugin.computing_core.models.host import Host
 
 from tap_grid.models import Edge
-from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
 from tap_plugin.anchore.models.finding import AnchoreFinding
 from tap_plugin.anchore.models.runtime_image import AnchoreRuntimeImage
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
@@ -23,6 +21,7 @@ from tap_plugin.anchore.tests.fakes import response
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
 from tap_plugin.anchore.tests.test_collector_run import DIGEST, OTHER, Instance, no_sockets, run_against, vuln  # noqa: F401 — no_sockets is autouse
 from tap_plugin.anchore.tests.conftest import host_of, hosts_of
+from tap_plugin.anchore.tests import runconfig
 
 ABSENT = "sha256:" + "ef" * 32
 ECR = "123456789012.dkr.ecr.us-gov-west-1.amazonaws.com"
@@ -55,7 +54,7 @@ def two_images() -> Instance:
 
 def configure(tmp_path, monkeypatch, scope: dict, **over) -> None:
     write(tmp_path, "demo", data("basic", scope=scope, **over))
-    monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+    runconfig.serve(monkeypatch, tmp_path)
 
 
 def latest_run() -> AnchoreScanRun:

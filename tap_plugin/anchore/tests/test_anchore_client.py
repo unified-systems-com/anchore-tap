@@ -8,9 +8,9 @@ import pytest
 import requests
 
 from tap_plugin.anchore import client as cl
-from tap_plugin.anchore import credential as cred
 from tap_plugin.anchore.tests.fakes import FakeTransport, response
 from tap_plugin.anchore.tests.test_anchore_credential import SECRET, data, envelope
+from tap_plugin.anchore.tests import runconfig
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +24,7 @@ def no_sockets(monkeypatch):
 
 def make(scheme="basic", routes=None, default=None, **kw):
     transport = FakeTransport(routes or {}, default)
-    credential = cred.credential_from_envelope(envelope(scheme=scheme))
+    credential = runconfig.from_envelope(envelope(scheme=scheme))
     sleeps: list[float] = []
     client = cl.ReadOnlyClient(credential, transport=transport, sleep=sleeps.append, **kw)
     return client, transport, sleeps
@@ -35,7 +35,7 @@ class TestPlainHttpRoot:
 
     def make_http(self, **kw):
         transport = FakeTransport({}, response(200, {"name": "acct"}))
-        credential = cred.credential_from_envelope(envelope(payload=data(base_url="http://anchore.example:8228/v2")))
+        credential = runconfig.from_envelope(envelope(payload=data(base_url="http://anchore.example:8228/v2")))
         return cl.ReadOnlyClient(credential, transport=transport, sleep=lambda s: None, **kw), transport
 
     def test_an_http_root_is_read_over_http_with_the_credential(self):
@@ -222,10 +222,10 @@ class TestNothingLeaks:
         reply = err.value.reply
         for text in (str(err.value), repr(reply), repr(reply.headers), reply.path, *(c.url for c in transport.calls)):
             assert SECRET not in text
-        assert SECRET not in repr(cred.credential_from_envelope(envelope(scheme=scheme)))
+        assert SECRET not in repr(runconfig.from_envelope(envelope(scheme=scheme)))
 
     def test_custom_ca_bundle_is_passed_as_the_verify_path(self):
-        c = cred.credential_from_envelope(envelope(payload=data(ca_bundle="/etc/ssl/private-ca.pem")))
+        c = runconfig.from_envelope(envelope(payload=data(ca_bundle="/etc/ssl/private-ca.pem")))
         client = cl.ReadOnlyClient(c, transport=FakeTransport())
         assert client._session.verify == "/etc/ssl/private-ca.pem"
 
@@ -288,7 +288,7 @@ class TestBudgetAroundBlockingCalls:
             return response(503)
 
         transport = FakeTransport(default=slow_503)
-        credential = cred.credential_from_envelope(envelope())
+        credential = runconfig.from_envelope(envelope())
         client = cl.ReadOnlyClient(credential, transport=transport, sleep=lambda d: now.__setitem__(0, now[0] + d), clock=lambda: now[0], max_attempts=3)
         with pytest.raises(cl.RequestFailed):
             client.get("/images")
@@ -343,7 +343,7 @@ class TestArrivalByArrival:
     def test_a_peer_that_drips_a_byte_at_a_time_is_cut_off_at_the_deadline(self):
         now = [0.0]
         transport = FakeTransport(default=self._drip(now, 30.0, chunks=500))
-        credential = cred.credential_from_envelope(envelope())
+        credential = runconfig.from_envelope(envelope())
         client = cl.ReadOnlyClient(credential, transport=transport, clock=lambda: now[0], sleep=lambda d: None, max_attempts=1)
         with pytest.raises(cl.RequestFailed) as err:
             client.get("/images")
@@ -391,7 +391,7 @@ class TestGuardsSurviveTamperingWithTheSession:
                 seen.append({k: kwargs.get(k) for k in ("verify", "cert", "proxies")})
                 return super().send(request, **kwargs)
 
-        credential = cred.credential_from_envelope(envelope())
+        credential = runconfig.from_envelope(envelope())
         client = cl.ReadOnlyClient(credential, transport=Spy(default=response(200)))
         client._session.get("https://anchore.example:8228/v2/x", verify=False, cert="/tmp/c.pem", proxies={"https": "http://attacker.example:3128"})
         assert seen == [{"verify": True, "cert": None, "proxies": {}}]

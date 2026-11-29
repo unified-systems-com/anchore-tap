@@ -17,19 +17,19 @@ DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 DEFAULT_MAX_AGE_HOURS = 24
 MIB = 1024 * 1024
-#: The response cap when the envelope sets none; the client's own default is the same number.
+#: The response cap the pure functions' tests assume; a run takes its value from the settings.
 DEFAULT_MAX_RESPONSE_MIB = 64
-#: The most rows one batch holds when the envelope sets none.
+#: The batch size the pure functions' tests assume; a run takes its value from the settings.
 DEFAULT_MAX_BATCH_ROWS = 5000
 
 
 @dataclass(frozen=True)
 class Settings:
-    """The operator's scope and creation settings, with the defaults of ``req-anchore-scope``.
+    """The operator's scope, creation and limit settings, from one run configuration (req-anchore-run-configuration).
 
-    ``running_only`` has no default: the envelope must state it (req-anchore-scope-1). A list
-    setting that is empty here was absent from the envelope: the schema refuses an empty list, so
-    "configured to select nothing" cannot reach this class.
+    A run builds this only through :meth:`from_data`, which takes every value from the settings; the
+    field defaults here are for the pure functions' tests. A list setting that is empty here was
+    absent from the settings: the schema refuses an empty list.
     """
 
     running_only: bool
@@ -48,26 +48,23 @@ class Settings:
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> Settings:
-        """Build from an envelope's validated ``data``. Absent optional keys take the defaults.
+        """Build from a run configuration's validated settings, every one of which is required.
 
-        Raises KeyError when ``scope.running_only`` is missing; the schema refuses that envelope first.
+        Only the three scope selectors may be absent: an absent selector selects nothing more, and the
+        schema refuses an empty list, so "configured to select nothing" cannot reach this class.
         """
-        # WORKAROUND(unified-systems-com/tap#907): these settings live in the credential envelope
-        # because tap has no per-run collector configuration yet.
-        scope = data["scope"]
-        create = data.get("create") or {}
-        limits = data.get("limits") or {}
+        scope, create, limits = data["scope"], data["create"], data["limits"]
         return cls(
-            max_response_bytes=limits.get("max_response_mib", DEFAULT_MAX_RESPONSE_MIB) * MIB,
-            max_run_minutes=limits.get("max_run_minutes"),
-            max_batch_rows=limits.get("max_batch_rows", DEFAULT_MAX_BATCH_ROWS),
+            max_response_bytes=limits["max_response_mib"] * MIB,
+            max_run_minutes=limits["max_run_minutes"],
+            max_batch_rows=limits["max_batch_rows"],
             running_only=scope["running_only"],
             aws_account_ids=tuple(scope.get("aws_account_ids", ())),
             context_prefixes=tuple(scope.get("context_prefixes", ())),
             repository_prefixes=tuple(scope.get("repository_prefixes", ())),
-            inventory_max_age_hours=data.get("inventory_max_age_hours", DEFAULT_MAX_AGE_HOURS),
-            create_kubernetes=create.get("kubernetes", True),
-            create_ecs=create.get("ecs", False),
+            inventory_max_age_hours=data["inventory_max_age_hours"],
+            create_kubernetes=create["kubernetes"],
+            create_ecs=create["ecs"],
         )
 
     @property

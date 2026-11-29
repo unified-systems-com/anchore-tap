@@ -1,9 +1,11 @@
-"""The Anchore credential envelope: validation, canonical identity, discovery (req-anchore-connection).
+"""The Anchore credential envelope and run settings: validation, canonical identity, discovery (req-anchore-connection).
 
-One envelope per Anchore instance and account, scope ``anchore``, kind ``anchore_api_credential``.
-This module is the consumer-side check the secrets spec leaves to the consumer
-(``req-tap-cares-secrets-validation``): it validates ``data`` against the plugin's own schema,
-derives the canonical API root and the scanner key, and finds every envelope in the scope.
+An envelope, scope ``anchore``, kind ``anchore_api_credential``, holds the credential and what reaching
+the instance needs (the API root, a CA bundle, the scheme). A run configuration's settings name the
+account and what to read (req-anchore-run-configuration). This module is the consumer-side check the
+secrets spec leaves to the consumer (``req-tap-cares-secrets-validation``): it validates the envelope's
+``data`` and the settings against the plugin's own schemas, derives the canonical API root and the
+scanner key from both, and finds every envelope in the scope.
 
 It imports no Django and no ``tap_*`` app: the envelope file is read with core's settings-free
 ``tap.runtime_secrets`` so the observation command can run from a bare checkout. Secret material
@@ -14,6 +16,7 @@ import base64
 import json
 import re
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -29,6 +32,7 @@ from tap_plugin.anchore.scope import Settings
 SCOPE = "anchore"
 KIND = "anchore_api_credential"
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "anchore_api_credential.schema.json"
+SETTINGS_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "anchore_run_configuration.schema.json"
 
 # The documented user name an Anchore API key is presented under.
 API_KEY_USER = "_api_key"
@@ -48,6 +52,10 @@ class CredentialError(Exception):
         super().__init__(f"{qualified}: {reason}")
         self.qualified = qualified
         self.reason = reason
+
+
+class SettingsError(Exception):
+    """A run configuration's settings cannot be used. The message names where they failed, never a value."""
 
 
 @dataclass(frozen=True)
@@ -114,8 +122,22 @@ class Auth:
 
 
 @dataclass(frozen=True)
+class Connection:
+    """One validated envelope: how to reach an Anchore instance and authenticate, with no account."""
+
+    qualified: str
+    base_url: str
+    scheme: str
+    ca_bundle: str | None
+    auth: Auth = field(repr=False)
+
+    def __repr__(self) -> str:
+        return f"Connection(qualified={self.qualified!r}, scheme={self.scheme!r}, root={canonical_root(self.base_url)!r})"
+
+
+@dataclass(frozen=True)
 class Credential:
-    """One validated Anchore instance and account."""
+    """One validated Anchore instance and account: an envelope's connection and a configuration's settings."""
 
     qualified: str
     base_url: str
@@ -186,31 +208,34 @@ def scanner_key(base_url: str, account: str) -> str:
     return json.dumps([canonical_root(base_url), account], separators=(",", ":"), ensure_ascii=False)
 
 
-def _schema() -> dict[str, Any]:
+def credential_schema() -> dict[str, Any]:
+    """The envelope's data schema (the collector's SECRET_KINDS entry), freshly loaded."""
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
-def _schema_reason(exc: jsonschema.ValidationError) -> str:
+def settings_schema() -> dict[str, Any]:
+    """The run configuration's settings schema (the collector's CONFIG_SCHEMA), freshly loaded."""
+    return json.loads(SETTINGS_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def _schema_reason(exc: jsonschema.ValidationError, what: str) -> str:
     """Where the data failed the schema, without the offending value."""
     where = "/".join(str(p) for p in exc.absolute_path) or "(data)"
-    return f"data does not match the {KIND} schema at {where} ({exc.validator})"
+    return f"{what} does not match the schema at {where} ({exc.validator})"
 
 
-def credential_from_envelope(envelope: SecretEnvelope) -> Credential:
-    """Validate one envelope and build its :class:`Credential`.
+def connection_from_secret(qualified: str, kind: str, data: Mapping[str, Any]) -> Connection:
+    """Validate an envelope's ``data`` and build its :class:`Connection`.
 
     Raises CredentialError naming ``anchore:<key>`` and a reason. The reason never contains a value.
     """
-    qualified = envelope.qualified
-    if envelope.scope != SCOPE:
-        raise CredentialError(qualified, f"scope is {envelope.scope!r}, expected {SCOPE!r}")
-    if envelope.kind != KIND:
-        raise CredentialError(qualified, f"kind is {envelope.kind!r}, expected {KIND!r}")
-    data = dict(envelope.data)
+    if kind != KIND:
+        raise CredentialError(qualified, f"kind is {kind!r}, expected {KIND!r}")
+    data = dict(data)
     try:
-        jsonschema.validate(data, _schema())
+        jsonschema.validate(data, credential_schema())
     except jsonschema.ValidationError as exc:
-        raise CredentialError(qualified, _schema_reason(exc)) from None
+        raise CredentialError(qualified, _schema_reason(exc, f"data of the {KIND} envelope")) from None
     try:
         root = canonical_root(data["base_url"])
     except ValueError as exc:
@@ -228,27 +253,47 @@ def credential_from_envelope(envelope: SecretEnvelope) -> Credential:
         auth = Auth(scheme, _basic=(API_KEY_USER, data["key"]))
     else:
         auth = Auth(scheme, _bearer=data["token"])
+    return Connection(qualified=qualified, base_url=root, scheme=scheme, ca_bundle=data.get("ca_bundle"), auth=auth)
+
+
+def connection_from_envelope(envelope: SecretEnvelope) -> Connection:
+    """:func:`connection_from_secret` for an envelope file read with ``tap.runtime_secrets``; its scope must be ``anchore``."""
+    if envelope.scope != SCOPE:
+        raise CredentialError(envelope.qualified, f"scope is {envelope.scope!r}, expected {SCOPE!r}")
+    return connection_from_secret(envelope.qualified, envelope.kind, envelope.data)
+
+
+def credential_from(connection: Connection, settings: Mapping[str, Any]) -> Credential:
+    """The :class:`Credential` one run uses: the envelope's connection with a configuration's settings.
+
+    Raises SettingsError when the settings do not match the schema; the reason never contains a value.
+    """
+    data = dict(settings)
+    try:
+        jsonschema.validate(data, settings_schema())
+    except jsonschema.ValidationError as exc:
+        raise SettingsError(_schema_reason(exc, "the run configuration's settings")) from None
     return Credential(
-        qualified=qualified,
-        base_url=root,
+        qualified=connection.qualified,
+        base_url=connection.base_url,
         account=data["account"],
-        scheme=scheme,
-        ca_bundle=data.get("ca_bundle"),
-        annotation_excluded_keys=tuple(data.get("annotation_excluded_keys", ())),
-        scanner_key=scanner_key(root, data["account"]),
+        scheme=connection.scheme,
+        ca_bundle=connection.ca_bundle,
+        annotation_excluded_keys=tuple(data["annotation_excluded_keys"]),
+        scanner_key=scanner_key(connection.base_url, data["account"]),
         settings=Settings.from_data(data),
-        auth=auth,
+        auth=connection.auth,
     )
 
 
-def discover(root: Path) -> tuple[list[Credential], list[CredentialError]]:
+def discover(root: Path) -> tuple[list[Connection], list[CredentialError]]:
     """Every usable envelope in scope ``anchore`` under ``root``, and every one that is not.
 
-    A malformed envelope fails only itself (req-anchore-connection-10). Two envelopes that give
-    the same scanner key are both refused, naming both keys (req-anchore-connection-9). Example
-    templates (``*.secret.example.json``) are never read as credentials.
+    A malformed envelope fails only itself (req-anchore-connection-10). Example templates
+    (``*.secret.example.json``) are never read as credentials. Used by the observation command;
+    a collector run reads only the envelope its configuration names.
     """
-    usable: list[Credential] = []
+    usable: list[Connection] = []
     errors: list[CredentialError] = []
     if not root.is_dir():
         return usable, [CredentialError(SCOPE, f"secrets root {root} is not a directory")]
@@ -264,17 +309,7 @@ def discover(root: Path) -> tuple[list[Credential], list[CredentialError]]:
         if envelope.scope != SCOPE:
             continue
         try:
-            usable.append(credential_from_envelope(envelope))
+            usable.append(connection_from_envelope(envelope))
         except CredentialError as exc:
             errors.append(exc)
-    by_key: dict[str, list[Credential]] = {}
-    for credential in usable:
-        by_key.setdefault(credential.scanner_key, []).append(credential)
-    kept: list[Credential] = []
-    for credentials in by_key.values():
-        if len(credentials) == 1:
-            kept.append(credentials[0])
-            continue
-        names = " and ".join(c.qualified for c in credentials)
-        errors.extend(CredentialError(c.qualified, f"same instance and account as the other envelopes ({names})") for c in credentials)
-    return kept, errors
+    return usable, errors

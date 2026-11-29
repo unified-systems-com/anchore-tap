@@ -6,15 +6,9 @@ host, the vulnerability) are created through the service layer as another collec
 
 import hashlib
 import json
-import types
-import uuid
 
 import pytest
 
-from tap_cares.collectors import CollectorConfig
-from tap_plugin.anchore.client import ReadOnlyClient
-from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
-from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
 
 from tap_grid.models import Edge
@@ -27,6 +21,7 @@ from tap_plugin.compliance_core.models.compliance_vulnerability import Complianc
 from tap_plugin.computing_core.models.host import Host
 from tap_plugin.computing_core.models.sbom_document import SbomDocument
 from tap_plugin.anchore.tests.conftest import type_of, vulnerability_dimensions_declared
+from tap_plugin.anchore.tests import runconfig
 
 
 def edges(slug):
@@ -147,15 +142,13 @@ class TestSbomDocuments:
 
 @pytest.mark.django_db
 class TestSharedNodesAreNeverStagedTwiceOrRewritten:
-    def test_two_scanners_reading_the_same_image_and_bytes_stage_one_host_and_one_document_each(self, tmp_path, monkeypatch):
+    def test_two_configurations_reading_the_same_image_and_bytes_write_one_host_and_one_document_each(self, tmp_path, monkeypatch):
         write(tmp_path, "one", data("basic"))
         write(tmp_path, "two", data("basic", base_url="https://other.example:8228/v2"))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
-        first, second = Instance(), Instance()
-        monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda c: ReadOnlyClient(c, transport=(first if "anchore.example" in c.base_url else second).transport, sleep=lambda s: None))
-        collector = AnchoreCollector(CollectorConfig(collector_entity_id=uuid.uuid4(), collection_job_entity_id=uuid.uuid4()))
-        collector.run()
-        assert collector.results["error"] == []
+        runconfig.serve(monkeypatch, tmp_path)
+        for key in ("one", "two"):
+            collector = run_against(monkeypatch, Instance(), runconfig.config(key))
+            assert collector.results["error"] == []
         assert Host.objects.count() == 1 and SbomDocument.objects.count() == 3
         assert AnchoreFinding.objects.count() == 4 and len(edges("FOUND_ON_IMAGE__anchore")) == 4
         assert len(edges("DESCRIBES_HOST__computing_core")) == 3

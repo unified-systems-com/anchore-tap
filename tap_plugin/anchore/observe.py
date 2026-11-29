@@ -8,7 +8,7 @@ which open questions the responses answered. It writes nothing to the grid and p
 body, no credential, and no account or image name.
 
     python -m tap_plugin.anchore.observe --list
-    python -m tap_plugin.anchore.observe --key <envelope key> [--max-images 1] [--no-account-header] [--dry-run]
+    python -m tap_plugin.anchore.observe --key <envelope key> --settings <settings file> [--max-images 1] [--no-account-header] [--dry-run]
 
 A step whose prerequisite is missing, or whose operation needs a parameter this command cannot
 know, is recorded as *not read* with the reason, never as empty.
@@ -34,7 +34,7 @@ from tap_plugin.anchore.client import ClientError, ReadOnlyClient, Reply, fill
 from tap_plugin.anchore.contract import drift
 from tap_plugin.anchore.contract.build import CONSUMED, EXTRACT, SOURCE
 from tap_plugin.anchore.contract.reduce import ReducerError, load_document
-from tap_plugin.anchore.credential import Credential, discover
+from tap_plugin.anchore.credential import Credential, SettingsError, credential_from, discover
 
 # The instance's own OpenAPI file, read by the per-run self-test (req-anchore-selftest).
 SPEC_PATH = "/openapi.json"
@@ -492,6 +492,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, out_roo
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--list", action="store_true", help="list the envelopes found, with no request")
     parser.add_argument("--key", help="the key of the envelope to observe")
+    parser.add_argument("--settings", type=Path, help="a JSON file of run configuration settings (schemas/examples/anchore.settings.example.json); required with --key, it names the account")
     parser.add_argument("--max-images", type=int, default=1, help="how many images to sample (default 1)")
     parser.add_argument("--no-account-header", action="store_true", help="do not send x-anchore-account on the later steps")
     parser.add_argument("--dry-run", action="store_true", help="print the plan and send nothing")
@@ -516,12 +517,24 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, out_roo
             print(f"{e.qualified}: NOT USABLE - {e.reason}", file=stdout)
         print(f"no usable envelope with key {args.key!r} in scope anchore", file=stdout)
         return 2
-    credential = matches[0]
+    connection = matches[0]
     if args.dry_run:
-        print(f"Plan for {credential.qualified} (scheme {credential.scheme}); nothing is sent:", file=stdout)
+        print(f"Plan for {connection.qualified} (scheme {connection.scheme}); nothing is sent:", file=stdout)
         for name, question in PLAN:
             print(f"  {name}: {question}", file=stdout)
         return 0
+    if args.settings is None:
+        print("--settings is required with --key: the account to observe is a run configuration setting, not the envelope's", file=stdout)
+        return 2
+    try:
+        settings = json.loads(args.settings.read_text(encoding="utf-8"))
+        credential = credential_from(connection, settings)
+    except (OSError, ValueError) as exc:
+        print(f"--settings could not be read ({type(exc).__name__})", file=stdout)
+        return 2
+    except SettingsError as exc:
+        print(f"--settings: {exc}", file=stdout)
+        return 2
     run(credential, max_images=max(1, args.max_images), account_header=not args.no_account_header, out_root=out_root, transport=transport, sleep=sleep, stdout=stdout)
     return 0
 

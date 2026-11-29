@@ -6,8 +6,6 @@ are spec-derived from Anchore's OpenAPI file (2.20.0), not recorded from an inst
 """
 
 import socket
-import types
-import uuid
 
 import pytest
 import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model registration
@@ -15,7 +13,6 @@ import tap_plugin.compliance_core.models as compliance  # noqa: F401 — trigger
 import tap_plugin.computing_core.models as computing  # noqa: F401 — trigger model registration
 from django.db.models import Count
 
-from tap_cares.collectors import CollectorConfig
 from tap_cares.registry import get_collector
 from tap_grid.models import Edge
 from tap_plugin.anchore.client import ReadOnlyClient
@@ -28,6 +25,7 @@ from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.models.scanner import AnchoreScanner
 from tap_plugin.anchore.tests.fakes import VENDOR, FakeTransport, response
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
+from tap_plugin.anchore.tests import runconfig
 
 DIGEST = "sha256:" + "ab" * 32
 OTHER = "sha256:" + "cd" * 32
@@ -152,13 +150,13 @@ def no_sockets(monkeypatch):
 @pytest.fixture
 def secrets(tmp_path, monkeypatch):
     write(tmp_path, "demo", data("basic"))
-    monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+    runconfig.serve(monkeypatch, tmp_path)
     return tmp_path
 
 
-def run_against(monkeypatch, instance: Instance) -> AnchoreCollector:
+def run_against(monkeypatch, instance: Instance, config=None) -> AnchoreCollector:
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
-    collector = AnchoreCollector(CollectorConfig(collector_entity_id=uuid.uuid4(), collection_job_entity_id=uuid.uuid4()))
+    collector = AnchoreCollector(config if config is not None else runconfig.config())
     collector.run()
     return collector
 
@@ -272,9 +270,46 @@ class TestWhatIsRefused:
         assert (AnchoreScanRun.objects.count(), AnchoreFinding.objects.count()) == before
 
     def test_no_credential_is_an_error_not_an_empty_success(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
-        with pytest.raises(AnchoreCollectorError):
+        runconfig.serve(monkeypatch, tmp_path)
+        instance = Instance()
+        with pytest.raises(AnchoreCollectorError, match="not loaded"):
+            run_against(monkeypatch, instance, runconfig.config("missing", settings=runconfig.split(data())[1]))
+        assert instance.transport.calls == [] and AnchoreScanner.objects.count() == 0
+
+    def test_settings_the_schema_refuses_are_an_error_before_any_request(self, secrets, monkeypatch):
+        instance = Instance()
+        settings = runconfig.split(data())[1]
+        del settings["limits"]
+        with pytest.raises(AnchoreCollectorError, match="settings"):
+            run_against(monkeypatch, instance, runconfig.config("demo", settings=settings))
+        assert instance.transport.calls == [] and AnchoreScanner.objects.count() == 0
+
+    def test_the_configured_account_is_confirmed_with_core_before_any_batch(self, secrets, monkeypatch):
+        """req-tap-cares-runconfig-credential-6: GET /account named the account, so the run confirms it."""
+        confirmed = []
+        monkeypatch.setattr(AnchoreCollector, "confirm_account", lambda self, identity: confirmed.append(identity))
+        collector = run_against(monkeypatch, Instance())
+        assert confirmed == ["acct"]
+        assert "ACCOUNT_CONFIRMED" in [i["message_code"] for i in collector.results["info"]]
+
+    def test_the_scan_run_records_the_configuration_its_settings_came_from(self, secrets, monkeypatch):
+        """req-anchore-run-configuration-5."""
+        config = runconfig.config()
+        run_against(monkeypatch, Instance(), config)
+        recorded = AnchoreScanRun.objects.get().settings
+        assert recorded["run_configuration"] == {"entity_id": str(config.run_configuration_entity_id), "version": 1}
+        assert recorded["limits"] == {"max_response_mib": 64, "max_batch_rows": 5000, "max_run_minutes": None}
+
+    def test_an_account_core_refuses_ends_the_run_before_any_batch(self, secrets, monkeypatch):
+        from tap_cares.run_record import AccountMismatchError
+
+        def refuse(self, identity):
+            raise AccountMismatchError("misconfigured: another account")
+
+        monkeypatch.setattr(AnchoreCollector, "confirm_account", refuse)
+        with pytest.raises(AccountMismatchError):
             run_against(monkeypatch, Instance())
+        assert AnchoreScanner.objects.count() == AnchoreFinding.objects.count() == 0
 
     def test_an_image_list_that_cannot_be_read_or_has_the_wrong_shape_writes_nothing(self, secrets, monkeypatch):
         for answer in (response(500, {"detail": "boom"}), response(200, {"items": "not-a-list"}), response(200, b"not json")):
@@ -291,17 +326,16 @@ class TestWhatIsRefused:
             run_against(monkeypatch, instance)
         assert AnchoreScanner.objects.count() == AnchoreScanRun.objects.count() == AnchoreFinding.objects.count() == 0
 
-    def test_one_failing_scanner_does_not_stop_another(self, tmp_path, monkeypatch):
+    def test_each_configuration_is_its_own_run_and_a_failing_one_writes_nothing(self, tmp_path, monkeypatch):
         write(tmp_path, "good", data("basic"))
         write(tmp_path, "bad", data("basic", base_url="https://other.example:8228/v2"))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
-        good = Instance()
-        bad = Instance(account="not-the-account")
-        monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda c: ReadOnlyClient(c, transport=(good if "anchore.example" in c.base_url else bad).transport, sleep=lambda s: None))
-        collector = AnchoreCollector(CollectorConfig(collector_entity_id=uuid.uuid4(), collection_job_entity_id=uuid.uuid4()))
-        collector.run()
+        runconfig.serve(monkeypatch, tmp_path)
+        with pytest.raises(AnchoreCollectorError):
+            run_against(monkeypatch, Instance(account="not-the-account"), runconfig.config("bad"))
+        assert AnchoreScanner.objects.count() == 0
+        collector = run_against(monkeypatch, Instance(), runconfig.config("good"))
         assert AnchoreScanner.objects.get().scanner_key == KEY
-        assert len(collector.results["error"]) == 1
+        assert collector.results["error"] == []
 
     def test_a_value_the_model_cannot_hold_is_stored_unobserved_and_listed(self, secrets, monkeypatch):
         collector = run_against(monkeypatch, Instance(vulns=[vuln(fix="x" * 600)]))
@@ -374,17 +408,18 @@ class TestIdentityIsNeverGuessed:
 
 
 @pytest.mark.django_db
-def test_the_collector_is_registered_and_its_self_test_reports_a_credential(secrets):
+def test_the_collector_is_registered_and_its_self_test_reports_the_configuration(secrets):
     assert get_collector("anchore:anchore") is AnchoreCollector
-    result = AnchoreCollector.self_test()
-    assert result.to_dict()["checks"][0]["code"] == "CREDENTIAL_PRESENT"
+    assert AnchoreCollector.self_test(runconfig.config()).to_dict()["checks"][0]["code"] == "CONFIGURED"
+    missing = AnchoreCollector.self_test(runconfig.config("demo", secret_ref="anchore:missing")).to_dict()["checks"][0]
+    assert missing["code"] == "NOT_CONFIGURED" and "not loaded" in missing["message"]
 
 
 @pytest.mark.django_db
 class TestPlainHttp:
     def test_an_http_instance_is_read_and_every_run_says_it_is_unencrypted(self, tmp_path, monkeypatch):
         write(tmp_path, "plain", data("basic", base_url="http://anchore.example:8228/v2"))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+        runconfig.serve(monkeypatch, tmp_path)
         instance = Instance()
         collector = run_against(monkeypatch, instance)
         assert AnchoreScanner.objects.get().api_root == "http://anchore.example:8228/v2"

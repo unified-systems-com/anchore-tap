@@ -1,0 +1,95 @@
+"""Run-configuration test seam: one envelope plus one configuration's settings (req-anchore-run-configuration).
+
+Tests describe an instance the way an envelope used to, one dict holding the credential and the run settings,
+and this module splits it: the credential fields stay in the envelope, the rest becomes the configuration's
+settings. Every setting the dict leaves out is written explicitly with the value a test means by leaving it out
+(the values the plugin used before run configurations), because the settings schema requires each one.
+
+``serve`` makes the collector's ``resolve_secret`` read the envelope files a test wrote under a directory, and
+``config`` builds the CollectorConfig a run of one of them receives.
+"""
+
+import copy
+import json
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from tap_plugin.anchore import credential as cred
+
+from tap.runtime_secrets import SecretEnvelope
+from tap_cares.collectors.config import CollectorConfig
+
+ENVELOPE_FIELDS = ("base_url", "scheme", "ca_bundle", "username", "password", "key", "token")
+#: What a test means by leaving a setting out: the values the plugin used before run configurations.
+OMITTED = {
+    "inventory_max_age_hours": 24,
+    "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "max_run_minutes": None},
+    "create": {"kubernetes": True, "ecs": False},
+    "annotation_excluded_keys": [],
+}
+_served: dict[str, Any] = {"root": None}
+
+
+def split(legacy: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(envelope data, settings) from one dict in the old envelope shape."""
+    data = {k: v for k, v in legacy.items() if k in ENVELOPE_FIELDS}
+    settings = copy.deepcopy(OMITTED)
+    for k, v in legacy.items():
+        if k in ENVELOPE_FIELDS:
+            continue
+        if k in ("limits", "create") and isinstance(v, dict):
+            settings[k] = {**settings[k], **v}
+        else:
+            settings[k] = v
+    return data, settings
+
+
+def from_envelope(envelope: SecretEnvelope) -> cred.Credential:
+    """The Credential a run builds from an envelope in the old combined shape."""
+    data, settings = split(dict(envelope.data))
+    split_envelope = SecretEnvelope(envelope.scope, envelope.key, envelope.kind, envelope.description, data, envelope.metadata, envelope.source_path)
+    return cred.credential_from(cred.connection_from_envelope(split_envelope), settings)
+
+
+def _load(root: Path, key: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    doc = json.loads((root / f"{key}.secret.json").read_text(encoding="utf-8"))
+    data, settings = split(doc["data"])
+    return doc["kind"], data, settings
+
+
+def serve(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Make the collector resolve ``anchore:<key>`` from ``<root>/<key>.secret.json``, split as above."""
+    from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
+
+    def resolve(ref: Any) -> Any:
+        path = root / f"{ref.key}.secret.json"
+        if ref.scope != cred.SCOPE or not path.is_file():
+            raise LookupError("not loaded")
+        kind, data, _ = _load(root, ref.key)
+        return SimpleNamespace(kind=kind, data=data)
+
+    monkeypatch.setattr(collector_module, "resolve_secret", resolve)
+    monkeypatch.setitem(_served, "root", root)
+
+
+def config(key: str | None = None, *, settings: dict[str, Any] | None = None, secret_ref: str | None = None) -> CollectorConfig:
+    """The CollectorConfig a run of the served envelope ``key`` receives (the only one, when not named)."""
+    root = _served["root"]
+    if settings is None:
+        if key is None:
+            names = sorted(p.name[: -len(".secret.json")] for p in root.glob("*.secret.json"))
+            assert len(names) == 1, f"name the envelope: {names}"
+            key = names[0]
+        settings = _load(root, key)[2]
+    return CollectorConfig(
+        collector_entity_id=uuid.uuid4(),
+        collection_job_entity_id=uuid.uuid4(),
+        run_configuration_entity_id=uuid.uuid4(),
+        run_configuration_history_id=1,
+        run_configuration_version=1,
+        settings=settings,
+        secret_ref=secret_ref if secret_ref is not None else f"{cred.SCOPE}:{key}",
+    )

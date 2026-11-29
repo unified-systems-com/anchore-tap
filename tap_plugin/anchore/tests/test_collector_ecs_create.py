@@ -4,7 +4,7 @@ Against the real aws_core types, which the CI stack installs. The payloads are s
 Anchore's OpenAPI file (2.20.0), not recorded from an instance.
 """
 
-import types
+
 
 import pytest
 import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model registration
@@ -18,12 +18,12 @@ from tap_grid.registry import get_model_class
 from tap_grid.services import create_node
 from tap_plugin.anchore import scope
 from tap_plugin.anchore.collectors.anchore_collector import store
-from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
 from tap_plugin.anchore.tests.fakes import response
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
 from tap_plugin.anchore.tests.test_collector_run import DIGEST, OTHER, no_sockets, run_against  # noqa: F401 — no_sockets is autouse
 from tap_plugin.anchore.tests.test_collector_scope import configure, container, item, latest_run, not_read, two_images
 from tap_plugin.anchore.tests.conftest import dimension_view, host_of
+from tap_plugin.anchore.tests import runconfig
 
 ACCOUNT, REGION = "123456789012", "us-gov-west-1"
 BASE = f"arn:aws-us-gov:ecs:{REGION}:{ACCOUNT}"
@@ -194,13 +194,13 @@ class TestCreate:
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("aws_dimensions_declared")
-class TestTwoScanners:
-    def test_a_second_scanner_joins_its_task_to_a_cluster_the_first_staged(self, tmp_path, monkeypatch):
-        """Two Anchore instances report tasks under one cluster and service. The first scanner stages the
+class TestTwoConfigurations:
+    def test_a_second_scanner_joins_its_task_to_a_cluster_the_first_wrote(self, tmp_path, monkeypatch):
+        """Two Anchore instances report tasks under one cluster and service. The first run writes the
         cluster and service; the second must still draw its own task's edges to them."""
         write(tmp_path, "one", data("basic", base_url="https://one.example:8228/v2", scope={"running_only": True}, **CREATE))
         write(tmp_path, "two", data("basic", base_url="https://two.example:8228/v2", scope={"running_only": True}, **CREATE))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+        runconfig.serve(monkeypatch, tmp_path)
         other_task, other_container = f"{BASE}:task/prod/t2", f"{BASE}:container/prod/t2/c2"
         second = {**container(ACCOUNT, "ctx-a", OTHER), "arn": other_container, "task_arn": other_task}
 
@@ -212,18 +212,19 @@ class TestTwoScanners:
         instance.transport.routes["/ecs-containers"] = per_host({"containers": [container(ACCOUNT, "ctx-a", DIGEST)]}, {"containers": [second]})
         instance.transport.routes["/ecs-tasks"] = per_host({"tasks": [task()]}, {"tasks": [task(arn=other_task)]})
         instance.transport.routes["/ecs-services"] = per_host({"services": [service()]}, {"services": [service()]})
-        run_against(monkeypatch, instance)
+        run_against(monkeypatch, instance, runconfig.config("one"))
+        run_against(monkeypatch, instance, runconfig.config("two"))
         assert [len(nodes(kind)) for kind in ("container", "task", "service", "cluster")] == [2, 2, 1, 1]
         task_edges = {(e.from_entity.entity_type, e.to_entity.name) for e in Edge.objects.filter(edge_type="RUNS_TASK__aws_core")}
         assert task_edges == {(TYPES["cluster"], "t1"), (TYPES["service"], "t1"), (TYPES["cluster"], "t2"), (TYPES["service"], "t2")}
         assert Edge.objects.filter(edge_type="RUNS_SERVICE__aws_core").count() == 1
 
-    def test_a_second_scanner_links_its_image_to_a_container_the_first_staged(self, tmp_path, monkeypatch):
-        """Two Anchore instances report one container ARN with different digests. The first stages the
+    def test_a_second_scanner_links_its_image_to_a_container_the_first_wrote(self, tmp_path, monkeypatch):
+        """Two Anchore instances report one container ARN with different digests. The first run writes the
         container; the second must still draw its own image edge from it, or say it did not."""
         write(tmp_path, "one", data("basic", base_url="https://one.example:8228/v2", scope={"running_only": True}, **CREATE))
         write(tmp_path, "two", data("basic", base_url="https://two.example:8228/v2", scope={"running_only": True}, **CREATE))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+        runconfig.serve(monkeypatch, tmp_path)
 
         def per_host(first, later):
             return lambda r: response(200, (first if "one.example" in str(r.url) else later) if "page=1" in str(r.url) else {next(iter(first)): []})
@@ -233,7 +234,8 @@ class TestTwoScanners:
         instance.transport.routes["/ecs-containers"] = per_host({"containers": [container(ACCOUNT, "ctx-a", DIGEST)]}, {"containers": [container(ACCOUNT, "ctx-a", OTHER)]})
         instance.transport.routes["/ecs-tasks"] = per_host({"tasks": [task()]}, {"tasks": [task()]})
         instance.transport.routes["/ecs-services"] = per_host({"services": [service()]}, {"services": [service()]})
-        run_against(monkeypatch, instance)
+        run_against(monkeypatch, instance, runconfig.config("one"))
+        run_against(monkeypatch, instance, runconfig.config("two"))
         (node,) = nodes("container")
         runs = Edge.objects.filter(edge_type="RUNS_IMAGE__computing_core", from_entity_id=node.entity_id)
         assert {Host.objects.get(entity_id=e.to_entity_id).stable_id for e in runs} == {DIGEST, OTHER}

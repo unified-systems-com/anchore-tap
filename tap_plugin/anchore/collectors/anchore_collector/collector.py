@@ -1,6 +1,9 @@
-"""The Anchore collector: one run reads every configured scanner and submits one GRIFT batch.
+"""The Anchore collector: one run reads the one scanner its run configuration names and submits its GRIFT.
 
-For each credential it probes the instance (the account must be the configured one), runs the
+A run reads the run configuration it was started with (req-anchore-run-configuration): its settings
+name the account, the scope, the limits and what to create, and its ``secret_ref`` names the one
+``anchore_api_credential`` envelope that reaches the instance. It probes the instance (the account
+must be the configured one, and is then confirmed with core, req-tap-cares-runconfig-credential-6), runs the
 self-test, lists the images, reads each analyzed image's vulnerabilities, and records what it read
 and what it did not. A scanner that fails its probe or self-test, whose image list cannot be read, or that answers in a shape the
 committed contract does not describe, is skipped with nothing written for it; a single image that cannot be read
@@ -10,17 +13,17 @@ marked resolved, never deleted, and an image that could not be read leaves its f
 
 Which images are read is the scope's decision (req-anchore-scope): the run reads Anchore's runtime
 inventory, selects the records that count as running and are in scope, and reads only those images,
-or every listed image when the envelope sets ``running_only`` false. Each selected inventory record
+or every listed image when the settings set ``running_only`` false. Each selected inventory record
 is written as a runtime image node. An image the scope leaves out is not read and its findings are
 left as they were.
 
 An ECS container Anchore reports is joined to the aws_core container with the same ARN, where the
 grid has one, by ``RUNS_IMAGE`` to its image host; nothing on that container is written
-(req-anchore-shared-1, -2). One the grid does not have is counted, unless the envelope sets
+(req-anchore-shared-1, -2). One the grid does not have is counted, unless the settings set
 ``create.ecs``: then the container and the task, service and cluster it leads to are created where
 the grid has none, from what Anchore reported, with the hazards the spec lists.
 
-With ``create.kubernetes``, on by default, the Kubernetes objects behind the running containers
+With ``create.kubernetes``, the Kubernetes objects behind the running containers
 are written into computing_core's Kubernetes types: cluster, namespace, node (with its host row),
 pod and container, and the edges between them (req-anchore-inventory-kubernetes).
 
@@ -37,9 +40,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
-from tap import secrets_root
-
-from tap_cares.collectors import CeilingExceeded, CollectorBase, run_with_ceiling
+from tap_cares.collectors import CeilingExceeded, CollectorBase, CollectorConfig, run_with_ceiling
+from tap_cares.secrets.models import SecretRef
+from tap_cares.secrets.registry import resolve_secret
 from tap_grid.grift.upgrade import build_header
 from tap_plugin.anchore import batching, kubernetes, neutral, scopes
 from tap_plugin.computing_core.sbom import SbomParseError, Verification, parse_cyclonedx
@@ -51,12 +54,11 @@ from tap_plugin.anchore.collectors.anchore_collector.gate import previous_spec_s
 from tap_plugin.anchore.collectors.anchore_collector.manifest import Source, shipped_manifest
 from tap_plugin.anchore.collectors.anchore_collector.probe import ProbeError, run_probe
 from tap_plugin.anchore.collectors.anchore_collector.validate import validate_body
-from tap_plugin.anchore.credential import Credential, canonical_root, discover
+from tap_plugin.anchore.credential import KIND, Credential, CredentialError, SettingsError, canonical_root, connection_from_secret, credential_from, credential_schema, settings_schema
 
 # record_* call-site tokens, minted with scripts/log-site-id.
 _SITE_RUN_STARTED = "7797"
 _SITE_NO_CREDENTIAL = "863b"
-_SITE_CREDENTIAL_REFUSED = "bba8"
 _SITE_SCANNER_SKIPPED = "29b1"
 _SITE_SELFTEST = "eb84"
 _SITE_IMAGES_NOT_READ = "99cc"
@@ -85,6 +87,7 @@ _SITE_POLICY = "0c47"
 _SITE_VEX = "2bfb"
 _SITE_SCOPES = "c9fe"
 _SITE_NEUTRAL = "6251"
+_SITE_ACCOUNT_CONFIRMED = "a1cc"
 
 #: A read's own budget is TOTAL_BUDGET_SECONDS; the ceiling sits above it so the client's
 #: retry accounting ends the call first and the ceiling only catches what that cannot (DNS, a trickle).
@@ -114,7 +117,20 @@ class AnchoreCollectorError(Exception):
 
 
 class _ScannerSkipped(Exception):
-    """One scanner is skipped; the others go on."""
+    """The scanner is skipped and nothing is written for it."""
+
+
+def _resolve(config: CollectorConfig) -> Credential:
+    """The configuration's credential and settings, validated; raises CredentialError or SettingsError."""
+    qualified = config.secret_ref
+    if not qualified:
+        raise CredentialError("anchore", "the run configuration names no secret_ref")
+    scope, _, key = qualified.partition(":")
+    try:
+        secret = resolve_secret(SecretRef(scope=scope, key=key))
+    except Exception:  # noqa: BLE001 — any failure to resolve is "not loaded"; its text is not checked for values
+        raise CredentialError(qualified, "the envelope is not loaded") from None
+    return credential_from(connection_from_secret(qualified, secret.kind, secret.data), config.settings)
 
 
 @dataclass
@@ -285,60 +301,66 @@ _MAX_DIGEST = 512
 
 
 class AnchoreCollector(CollectorBase):
-    """Collect vulnerability findings from every configured Anchore instance."""
+    """Collect vulnerability findings, SBOMs and inventory from the Anchore instance and account one run configuration names."""
 
     # A run reads one list and one request per image; the falsifier budget is not used (no reconcile yet).
     RECONCILE_BUDGET_DEFAULT: ClassVar[int] = 0
 
+    # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    # Two runs of one configuration read the same scanner and would resolve each other's findings
+    # from reads taken at different times, so they do not overlap.
+    OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
+    # Two configurations may name the same instance and account, which is one scanner key. Run concurrently, they
+    # would resolve each other's findings from reads taken at different times (the duplicate refusal of
+    # req-anchore-connection-9 that envelope discovery used to make), so runs of different configurations do not
+    # overlap either.
+    OVERLAP_ACROSS_CONFIGURATIONS: ClassVar[bool] = False
+    SECRET_KINDS: ClassVar[dict[str, Any]] = {KIND: credential_schema()}
+
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
-        """Whether a usable credential exists. Reads no instance."""
-        usable, refused = discover(secrets_root.resolve())
-        if usable:
+    def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
+        """Whether this configuration's envelope is loaded and valid and its settings usable. Reads no instance."""
+        context = {"credential": config.secret_ref}
+        try:
+            credential = _resolve(config)
+        except (CredentialError, SettingsError) as exc:
             return CollectorSelfTestResult.from_checks(
-                [check_pass("CREDENTIAL_PRESENT", f"{len(usable)} usable credential(s); {len(refused)} refused.", context={"usable": [c.qualified for c in usable], "refused": [e.qualified for e in refused]})],
-                summary="A credential is configured.",
+                [check_fail("NOT_CONFIGURED", str(exc), readiness_status=CollectorReadinessStatus.UNCONFIGURED, context=context)],
+                summary="The configuration cannot be used.",
             )
         return CollectorSelfTestResult.from_checks(
-            [check_fail("NO_CREDENTIAL", "No usable credential in scope anchore.", readiness_status=CollectorReadinessStatus.UNCONFIGURED, context={"refused": [e.qualified for e in refused]})],
-            summary="No credential is configured.",
+            [check_pass("CONFIGURED", f"{credential.qualified} is valid and the settings are usable.", context=context)],
+            summary="The configuration is usable.",
         )
 
     def run(self) -> None:
         self.record_info(_SITE_RUN_STARTED, "RUN_STARTED", "Anchore collection started.")
-        usable, refused = discover(secrets_root.resolve())
-        for error in refused:
-            self.record_warn(_SITE_CREDENTIAL_REFUSED, "CREDENTIAL_REFUSED", str(error), message_data={"credential": error.qualified})
-        if not usable:
-            self.record_error(_SITE_NO_CREDENTIAL, "NO_CREDENTIAL", "No usable credential in scope anchore; nothing was read or written.")
-            raise AnchoreCollectorError("no usable credential")
+        try:
+            credential = _resolve(self.config)
+        except (CredentialError, SettingsError) as exc:
+            self.record_error(_SITE_NO_CREDENTIAL, "NOT_CONFIGURED", f"{exc}; nothing was read or written.", message_data={"credential": self.config.secret_ref})
+            raise AnchoreCollectorError(str(exc)) from None
 
-        nodes: list[dict[str, Any]] = []
-        edges: list[dict[str, Any]] = []
-        written: list[str] = []
         shared = _Shared()
-        for number, credential in enumerate(usable):
-            try:
-                scanner = self._scan(credential, f"s{number}", shared)
-            except _ScannerSkipped as exc:
-                self.record_error(_SITE_SCANNER_SKIPPED, "SCANNER_SKIPPED", str(exc), message_data={"credential": credential.qualified})
-                continue
-            shared.absorb(scanner)
-            nodes.extend(scanner.nodes)
-            edges.extend(scanner.edges)
-            written.append(f"{credential.qualified}: {scanner.findings} finding(s), {scanner.resolved} resolved, {scanner.images_read} image(s) read, {scanner.images_not_read} not read, {scanner.sboms} SBOM(s) recorded, {scanner.runtime_images} running image record(s), {scanner.ecs_links} ECS container(s) linked")
-        if not written:
-            self.summary = "No scanner could be read; nothing was written."
+        try:
+            scanner = self._scan(credential, "s0", shared)
+        except _ScannerSkipped as exc:
+            self.record_error(_SITE_SCANNER_SKIPPED, "SCANNER_SKIPPED", str(exc), message_data={"credential": credential.qualified})
+            self.summary = "The scanner could not be read; nothing was written."
             self.record_error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN", self.summary)
-            raise AnchoreCollectorError(self.summary)
+            raise AnchoreCollectorError(self.summary) from None
+        nodes, edges = scanner.nodes, scanner.edges
+        written = [f"{credential.qualified}: {scanner.findings} finding(s), {scanner.resolved} resolved, {scanner.images_read} image(s) read, {scanner.images_not_read} not read, {scanner.sboms} SBOM(s) recorded, {scanner.runtime_images} running image record(s), {scanner.ecs_links} ECS container(s) linked"]
 
         # Scope dimensions go on before the run is split, while every edge still names its ends by ref.
         declared = store.declared_dimensions(scopes.ALL)
         stamped = scopes.stamp(nodes, edges, declared, store.spine_key, decompose.host_key)
         missing = sorted(scopes.ALL - declared)
         self.record_info(_SITE_SCOPES, "SCOPE_DIMENSIONS", "Scope dimensions stamped: " + ", ".join(f"{count} node(s) with {key}" for key, count in stamped.items()) + (f". Not declared on this grid, so not stamped: {', '.join(missing)}." if missing else "."), message_data={"stamped": stamped, "not_declared": missing})
-        # One write per batch: the smallest limit any credential of this run sets (req-anchore-limits-7).
-        max_rows = min(credential.settings.max_batch_rows for credential in usable)
+        # One write per batch of at most limits.max_batch_rows rows (req-anchore-limits-7).
+        max_rows = credential.settings.max_batch_rows
         batches, unsplit = batching.split(nodes, edges, max_rows, store.natural_key_of)
         if unsplit is not None:
             self.record_warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The run's {len(nodes) + len(edges)} row(s) were written as one batch, over the limit of {max_rows}: {unsplit}.")
@@ -373,6 +395,10 @@ class AnchoreCollector(CollectorBase):
                 raise _ScannerSkipped(str(exc)) from None
             except CeilingExceeded:
                 raise _ScannerSkipped(f"{credential.qualified}: the probe did not finish within its ceiling; nothing was read or written") from None
+            # The probe has read GET /account and it named the configured account; core refuses the run
+            # (misconfigured) if this configuration's previous run reached another (req-tap-cares-runconfig-credential-6).
+            self.confirm_account(credential.account)
+            self.record_info(_SITE_ACCOUNT_CONFIRMED, "ACCOUNT_CONFIRMED", f"{credential.qualified}: GET /account named the configured account.", message_data={"credential": credential.qualified})
             try:
                 gate = _bounded(lambda: run_selftest(client, previous_spec_served=previous_spec_served(previous.selftest_detail if previous else None), sources=sources), "selftest")
             except CeilingExceeded:
@@ -439,7 +465,8 @@ class AnchoreCollector(CollectorBase):
             # Running, by the inventory, and unknown to the image list: no findings, which is not none found.
             not_read.append({"scope": f"image:{absent}", "reason": "reported running by the inventory but not in Anchore's image list (scope:not-in-anchore)"})
         out.run_fields = {
-            "settings": settings.as_recorded(),
+            # Which configuration, at which revision, the settings came from (req-anchore-run-configuration-5).
+            "settings": {"run_configuration": {"entity_id": str(self.config.run_configuration_entity_id), "version": self.config.run_configuration_version}, **settings.as_recorded()},
             "images_listed": plan.images_listed,
             "images_selected": plan.images_selected,
             "images_out_of_scope": plan.images_out_of_scope,

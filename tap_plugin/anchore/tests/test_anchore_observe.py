@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from tap_plugin.anchore import credential as cred
 from tap_plugin.anchore import observe
 from tap_plugin.anchore.contract.build import CONSUMED
 import requests
 
 from tap_plugin.anchore.tests.fakes import DIGEST, FakeTransport, anchore_routes, response
 from tap_plugin.anchore.tests.test_anchore_credential import SECRET, data, envelope, write
+from tap_plugin.anchore.tests import runconfig
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def no_sockets(monkeypatch):
 
 
 def credential(scheme="basic"):
-    return cred.credential_from_envelope(envelope(scheme=scheme))
+    return runconfig.from_envelope(envelope(scheme=scheme))
 
 
 def observe_run(tmp_path, scheme="basic", routes=None, **kw):
@@ -165,8 +165,10 @@ class TestCommand:
     def _setup(self, tmp_path, monkeypatch):
         root = tmp_path / "secrets"
         root.mkdir()
-        write(root, "demo", data(account="acct"))
-        write(root, "broken", data(scheme="api_key", username="x"))
+        envelope_data, settings = runconfig.split(data(account="acct"))
+        write(root, "demo", envelope_data)
+        write(root, "broken", runconfig.split(data(scheme="api_key", username="x"))[0])
+        (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         monkeypatch.setenv("TAP_SECRETS_ROOT", str(root))
         return root
 
@@ -197,8 +199,16 @@ class TestCommand:
     def test_a_real_run_through_the_command(self, tmp_path, monkeypatch):
         self._setup(tmp_path, monkeypatch)
         out = io.StringIO()
-        assert observe.main(["--key", "demo"], stdout=out, out_root=tmp_path / "rec", transport=FakeTransport(anchore_routes()), sleep=lambda s: None) == 0
+        assert observe.main(["--key", "demo", "--settings", str(tmp_path / "settings.json")], stdout=out, out_root=tmp_path / "rec", transport=FakeTransport(anchore_routes()), sleep=lambda s: None) == 0
         assert "Answers to the open questions" in out.getvalue()
+
+    def test_observing_needs_the_settings_that_name_the_account(self, tmp_path, monkeypatch):
+        self._setup(tmp_path, monkeypatch)
+        out, transport = io.StringIO(), FakeTransport(anchore_routes())
+        assert observe.main(["--key", "demo"], stdout=out, transport=transport) == 2
+        (tmp_path / "bad.json").write_text(json.dumps({"account": "acct"}), encoding="utf-8")
+        assert observe.main(["--key", "demo", "--settings", str(tmp_path / "bad.json")], stdout=out, transport=transport) == 2
+        assert "--settings" in out.getvalue() and transport.calls == []
 
     def test_no_secrets_root_is_a_clear_error(self, monkeypatch):
         monkeypatch.delenv("TAP_SECRETS_ROOT", raising=False)
@@ -446,7 +456,7 @@ class TestAccountNameStaysOutOfTheReport:
         from requests.auth import HTTPBasicAuth
 
         password = "p\u00e4ss\u00e9"
-        c = cred.credential_from_envelope(envelope(payload=data(password=password)))
+        c = runconfig.from_envelope(envelope(payload=data(password=password)))
         prepared = rq.Request("GET", "https://x.invalid/").prepare()
         HTTPBasicAuth("reader", password)(prepared)
         sent = prepared.headers["Authorization"]
