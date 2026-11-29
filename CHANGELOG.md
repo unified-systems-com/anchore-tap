@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.1.11...v0.2.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* an envelope that still holds account or any run setting is refused; move those keys into a run configuration of anchore:anchore whose secret_ref names the envelope. A v0.1.11 grid is reloaded, not upgraded. The observation command needs --settings with --key.
+
+### Features
+
+* run configurations and the migration reset for tap 0.6 ([dc16e48](https://github.com/unified-systems-com/anchore-tap/commit/dc16e48a58336465495888bcb316bc74b3992ff5))
+
+
+### Bug Fixes
+
+* refuse a run configuration whose secret_ref is outside scope anchore ([6cf8b07](https://github.com/unified-systems-com/anchore-tap/commit/6cf8b07fcfb4f91af21352f7d432edae731e8aea))
+
 ## [0.1.11](https://github.com/unified-systems-com/anchore-tap/compare/v0.1.10...v0.1.11) (2026-11-25)
 
 
