@@ -54,7 +54,7 @@ from tap_plugin.anchore.collectors.anchore_collector.gate import previous_spec_s
 from tap_plugin.anchore.collectors.anchore_collector.manifest import Source, shipped_manifest
 from tap_plugin.anchore.collectors.anchore_collector.probe import ProbeError, run_probe
 from tap_plugin.anchore.collectors.anchore_collector.validate import validate_body
-from tap_plugin.anchore.credential import KIND, Credential, CredentialError, SettingsError, canonical_root, connection_from_secret, credential_from, credential_schema, settings_schema
+from tap_plugin.anchore.credential import KIND, SCOPE, Credential, CredentialError, SettingsError, canonical_root, connection_from_secret, credential_from, credential_schema, settings_schema
 
 # record_* call-site tokens, minted with scripts/log-site-id.
 _SITE_RUN_STARTED = "7797"
@@ -126,6 +126,9 @@ def _resolve(config: CollectorConfig) -> Credential:
     if not qualified:
         raise CredentialError("anchore", "the run configuration names no secret_ref")
     scope, _, key = qualified.partition(":")
+    if scope != SCOPE:
+        # Core checks the envelope's kind, not its scope; this collector reads only its own (req-anchore-connection).
+        raise CredentialError(qualified, f"the run configuration's secret_ref is in scope {scope!r}; this collector reads only scope {SCOPE!r}")
     try:
         secret = resolve_secret(SecretRef(scope=scope, key=key))
     except Exception:  # noqa: BLE001 — any failure to resolve is "not loaded"; its text is not checked for values

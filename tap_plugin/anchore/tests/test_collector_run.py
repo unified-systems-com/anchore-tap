@@ -276,6 +276,15 @@ class TestWhatIsRefused:
             run_against(monkeypatch, instance, runconfig.config("missing", settings=runconfig.split(data())[1]))
         assert instance.transport.calls == [] and AnchoreScanner.objects.count() == 0
 
+    def test_a_secret_ref_outside_scope_anchore_is_refused_before_it_is_resolved(self, secrets, monkeypatch):
+        """Core checks the envelope's kind only; a valid-looking envelope in another scope is still not read."""
+        resolved = []
+        monkeypatch.setattr(collector_module, "resolve_secret", lambda ref: resolved.append(ref))
+        instance = Instance()
+        with pytest.raises(AnchoreCollectorError, match="scope"):
+            run_against(monkeypatch, instance, runconfig.config("demo", secret_ref="other:demo"))
+        assert resolved == [] and instance.transport.calls == []
+
     def test_settings_the_schema_refuses_are_an_error_before_any_request(self, secrets, monkeypatch):
         instance = Instance()
         settings = runconfig.split(data())[1]

@@ -150,7 +150,7 @@ At run start the collector resolves the envelope and validates it and the settin
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | --- | --- | --- |
-| req-anchore-run-configuration-1 | One Configuration Per Run | Implemented | A run reads only its configuration's settings and the one envelope its `secret_ref` names; it reads no other envelope in scope `anchore`. | `tests/test_collector_run.py` |
+| req-anchore-run-configuration-1 | One Configuration Per Run | Implemented | A run reads only its configuration's settings and the one envelope its `secret_ref` names; it reads no other envelope in scope `anchore`, and a `secret_ref` in any other scope is refused before it is resolved. | `tests/test_collector_run.py`. Core checks the envelope's kind (`SECRET_KINDS`), not its scope. |
 | req-anchore-run-configuration-2 | Every Setting Is Required | Implemented | Settings missing `account`, `scope.running_only`, `inventory_max_age_hours`, any `limits` key, either `create` key or `annotation_excluded_keys` are refused before any request, naming no value. | `tests/test_collector_limits.py`, `tests/test_anchore_credential.py` |
 | req-anchore-run-configuration-3 | The Envelope Holds No Run Setting | Implemented | The envelope schema refuses `account`, `scope`, `inventory_max_age_hours`, `limits`, `create` and `annotation_excluded_keys`; an envelope in the old combined shape is refused. | `tests/test_anchore_credential.py` |
 | req-anchore-run-configuration-4 | The Account Is Confirmed With Core | Implemented | After `GET /account` names the configured account, the run calls `confirm_account` with it before any batch; core's refusal ends the run with nothing written. | `tests/test_collector_run.py` |
