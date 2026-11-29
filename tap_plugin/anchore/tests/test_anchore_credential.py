@@ -7,6 +7,7 @@ import pytest
 from tap.runtime_secrets import SecretEnvelope
 
 from tap_plugin.anchore import credential as cred
+from tap_plugin.anchore.tests import runconfig
 
 EXAMPLES = Path(cred.__file__).resolve().parent / "schemas" / "examples"
 SECRET = "pw-not-a-real-secret-value"
@@ -36,35 +37,51 @@ def write(root: Path, key: str, payload: dict, kind=cred.KIND, scope=cred.SCOPE)
 class TestEnvelope:
     @pytest.mark.parametrize("scheme", ["basic", "api_key", "bearer"])
     def test_each_scheme_validates(self, scheme):
-        c = cred.credential_from_envelope(envelope(scheme=scheme))
+        c = runconfig.from_envelope(envelope(scheme=scheme))
         assert c.scheme == scheme and c.qualified == "anchore:a"
 
     def test_auth_material_per_scheme(self):
-        assert cred.credential_from_envelope(envelope(scheme="basic")).auth.basic == ("reader", SECRET)
-        assert cred.credential_from_envelope(envelope(scheme="api_key")).auth.basic == ("_api_key", SECRET)
-        bearer = cred.credential_from_envelope(envelope(scheme="bearer")).auth
+        assert runconfig.from_envelope(envelope(scheme="basic")).auth.basic == ("reader", SECRET)
+        assert runconfig.from_envelope(envelope(scheme="api_key")).auth.basic == ("_api_key", SECRET)
+        bearer = runconfig.from_envelope(envelope(scheme="bearer")).auth
         assert bearer.basic is None and bearer.bearer_header == f"Bearer {SECRET}"
 
     @pytest.mark.parametrize("scheme", ["basic", "api_key", "bearer"])
     def test_repr_never_shows_the_secret(self, scheme):
-        c = cred.credential_from_envelope(envelope(scheme=scheme))
+        c = runconfig.from_envelope(envelope(scheme=scheme))
         assert SECRET not in repr(c) and SECRET not in repr(c.auth) and SECRET not in str(c)
 
     def test_templates_validate_against_the_schema(self):
-        """The shipped example envelopes are valid once their placeholders are filled."""
+        """The shipped example envelopes and the example settings are valid once their placeholders are filled."""
         files = sorted(EXAMPLES.glob("*.secret.example.json"))
         assert len(files) == 3
+        settings = json.loads((EXAMPLES / "anchore.settings.example.json").read_text(encoding="utf-8"))
         for path in files:
             doc = json.loads(path.read_text(encoding="utf-8"))
             assert doc["kind"] == cred.KIND and doc["scope"] == cred.SCOPE
-            cred.credential_from_envelope(SecretEnvelope(doc["scope"], doc["key"], doc["kind"], doc["description"], doc["data"], {}, path))
+            connection = cred.connection_from_envelope(SecretEnvelope(doc["scope"], doc["key"], doc["kind"], doc["description"], doc["data"], {}, path))
+            assert cred.credential_from(connection, settings).account == "REPLACE_WITH_ACCOUNT_NAME"
+
+    def test_the_envelope_holds_no_run_setting(self):
+        """req-anchore-run-configuration: the account and what to read are settings; the envelope refuses them."""
+        for moved in ("account", "scope", "inventory_max_age_hours", "limits", "create", "annotation_excluded_keys"):
+            assert moved not in cred.credential_schema()["properties"]
+            assert moved in cred.settings_schema()["required"]
+        with pytest.raises(cred.CredentialError):
+            cred.connection_from_envelope(envelope(payload={**runconfig.split(data())[0], "account": "acct"}))
+
+    @pytest.mark.parametrize("mutate", [lambda d: d.update(unknown_field=1), lambda d: d.pop("account")])
+    def test_invalid_settings_are_refused_without_the_value(self, mutate):
+        payload = data()
+        mutate(payload)
+        with pytest.raises(cred.SettingsError) as err:
+            runconfig.from_envelope(envelope(payload=payload))
+        assert SECRET not in str(err.value)
 
     @pytest.mark.parametrize(
         "mutate",
         [
             lambda d: d.update(key="extra"),  # a field of another scheme
-            lambda d: d.update(unknown_field=1),
-            lambda d: d.pop("account"),
             lambda d: d.pop("password"),
             lambda d: d.update(scheme="oauth"),
             lambda d: d.update(base_url="ftp://anchore.example/v2"),
@@ -75,14 +92,14 @@ class TestEnvelope:
         payload = data()
         mutate(payload)
         with pytest.raises(cred.CredentialError) as err:
-            cred.credential_from_envelope(envelope(payload=payload))
+            runconfig.from_envelope(envelope(payload=payload))
         assert SECRET not in str(err.value) and err.value.qualified == "anchore:a"
 
     def test_wrong_kind_and_scope_are_refused(self):
         with pytest.raises(cred.CredentialError):
-            cred.credential_from_envelope(envelope(kind="github_pat"))
+            runconfig.from_envelope(envelope(kind="github_pat"))
         with pytest.raises(cred.CredentialError):
-            cred.credential_from_envelope(envelope(scope="other"))
+            runconfig.from_envelope(envelope(scope="other"))
 
 
 class TestCanonicalRoot:
@@ -101,8 +118,8 @@ class TestCanonicalRoot:
 
     def test_the_scheme_is_part_of_the_scanner_key(self):
         assert cred.scanner_key("http://h:8228/v2", "a") != cred.scanner_key("https://h:8228/v2", "a")
-        assert cred.credential_from_envelope(envelope(payload=data(base_url="http://anchore.example:8228/v2"))).plaintext is True
-        assert cred.credential_from_envelope(envelope()).plaintext is False
+        assert runconfig.from_envelope(envelope(payload=data(base_url="http://anchore.example:8228/v2"))).plaintext is True
+        assert runconfig.from_envelope(envelope()).plaintext is False
 
     @pytest.mark.parametrize("url", ["ftp://h/v2", "file:///v2", "https://u:p@h/v2", "http://u:p@h/v2", "https://h/v2?x=1", "https://h/v2#f", "https://h/v2/", "https:///v2", "https://h:99999/v2"])
     def test_refused_forms(self, url):
@@ -116,31 +133,37 @@ class TestCanonicalRoot:
         assert len({k("https://h/v2", "a"), k("https://h/V2", "a"), k("https://h:8228/v2", "a"), k("https://h/v2", "b")}) == 4
 
     def test_scanner_key_carries_no_credential(self):
-        c = cred.credential_from_envelope(envelope())
+        c = runconfig.from_envelope(envelope())
         assert SECRET not in c.scanner_key
 
 
 class TestDiscover:
     def test_each_envelope_in_scope_is_one_instance(self, tmp_path):
-        write(tmp_path, "one", data(account="a1"))
-        write(tmp_path, "two", data(account="a2"))
+        write(tmp_path, "one", runconfig.split(data())[0])
+        write(tmp_path, "two", runconfig.split(data(base_url="https://other.example/v2"))[0])
         write(tmp_path, "elsewhere", {"token": "x"}, kind="github_pat", scope="github_core")
         usable, errors = cred.discover(tmp_path)
         assert sorted(c.qualified for c in usable) == ["anchore:one", "anchore:two"] and errors == []
 
     def test_a_malformed_envelope_fails_only_itself(self, tmp_path):
-        write(tmp_path, "good", data())
-        write(tmp_path, "bad", data(scheme="api_key", username="x"))
+        write(tmp_path, "good", runconfig.split(data())[0])
+        write(tmp_path, "bad", runconfig.split(data(scheme="api_key", username="x"))[0])
         usable, errors = cred.discover(tmp_path)
         assert [c.qualified for c in usable] == ["anchore:good"]
         assert [e.qualified for e in errors] == ["anchore:bad"] and SECRET not in str(errors[0])
 
-    def test_duplicate_scanner_key_refuses_both_naming_both(self, tmp_path):
-        write(tmp_path, "first", data(base_url="https://H.example/v2"))
-        write(tmp_path, "second", data(base_url="https://h.example:443/v2"))
+    def test_an_envelope_in_the_old_combined_shape_is_refused(self, tmp_path):
+        """The account and the run settings moved to the run configuration; an envelope still holding them fails."""
+        write(tmp_path, "old", data())
         usable, errors = cred.discover(tmp_path)
-        assert usable == [] and len(errors) == 2
-        assert all("anchore:first" in e.reason and "anchore:second" in e.reason for e in errors)
+        assert usable == [] and [e.qualified for e in errors] == ["anchore:old"]
+
+    def test_two_envelopes_for_one_instance_are_both_usable(self, tmp_path):
+        """Which account each reads is its configuration's, so one root in two envelopes is not a duplicate."""
+        write(tmp_path, "first", runconfig.split(data(base_url="https://H.example/v2"))[0])
+        write(tmp_path, "second", runconfig.split(data(base_url="https://h.example:443/v2"))[0])
+        usable, errors = cred.discover(tmp_path)
+        assert len(usable) == 2 and errors == []
 
     def test_example_templates_are_never_read_as_credentials(self, tmp_path):
         for template in EXAMPLES.glob("*.secret.example.json"):
@@ -191,14 +214,14 @@ class TestLatinOneCredentials:
 
     def test_a_character_headers_cannot_carry_is_refused_at_load(self):
         with pytest.raises(cred.CredentialError) as err:
-            cred.credential_from_envelope(envelope(payload=data(password="pw\u20ac")))
+            runconfig.from_envelope(envelope(payload=data(password="pw\u20ac")))
         assert "Latin-1" in str(err.value) and "pw" not in str(err.value)
 
     def test_a_latin_one_secret_loads(self):
-        assert cred.credential_from_envelope(envelope(payload=data(password="p\u00e9"))).auth.basic == ("reader", "p\u00e9")
+        assert runconfig.from_envelope(envelope(payload=data(password="p\u00e9"))).auth.basic == ("reader", "p\u00e9")
 
 
 class TestAccountMask:
     def test_a_standalone_account_name_is_masked_and_a_longer_word_is_not(self):
-        c = cred.credential_from_envelope(envelope(payload=data(account="acct")))
+        c = runconfig.from_envelope(envelope(payload=data(account="acct")))
         assert c.mask_account("v acct x acct, acct-2 acctual (acct)") == "v [account] x [account], acct-2 acctual ([account])"

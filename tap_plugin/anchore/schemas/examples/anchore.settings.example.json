@@ -1,0 +1,8 @@
+{
+  "account": "REPLACE_WITH_ACCOUNT_NAME",
+  "scope": {"running_only": true},
+  "inventory_max_age_hours": 24,
+  "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "max_run_minutes": null},
+  "create": {"kubernetes": true, "ecs": false},
+  "annotation_excluded_keys": []
+}

@@ -6,7 +6,6 @@ operator's credential, over verified TLS. Spec-derived payloads, not recorded fr
 
 import hashlib
 import json
-import types
 
 import pytest
 import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model registration
@@ -18,10 +17,10 @@ from tap_plugin.computing_core.models.sbom_document import SbomDocument
 
 from tap_grid.models import Edge
 from tap_grid.services import create_node
-from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
 from tap_plugin.anchore.tests.test_collector_run import DIGEST, KEY, OTHER, Instance, findings, no_sockets, run_against, secrets, vuln  # noqa: F401 — fixtures
+from tap_plugin.anchore.tests import runconfig
 
 LIBX = "pkg:deb/debian/libx@1.0"
 CDX = {
@@ -90,7 +89,7 @@ class TestParsed:
 class TestNotParsed:
     def test_over_plain_http_the_document_is_recorded_and_not_parsed(self, tmp_path, monkeypatch):
         write(tmp_path, "demo", data("basic", base_url="http://anchore.example:8228/v2"))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+        runconfig.serve(monkeypatch, tmp_path)
         run_against(monkeypatch, instance())
         assert Package.objects.count() == 0 and edge_count("FOUND_IN_PACKAGE__anchore") == 0
         doc = document()
@@ -177,13 +176,14 @@ class TestSharedBytes:
         assert installs.count() == 4 and {e.from_entity_id for e in installs} == set(hosts.values())
         assert Package.objects.count() == 2 and SbomDocument.objects.filter(content_digest=CONTENT).count() == 1
 
-    def test_bytes_one_scanner_only_recorded_are_not_staged_over_by_another_in_the_same_run(self, tmp_path, monkeypatch):
-        """An http scanner records the document; an https scanner then sees the same bytes. One row, no
-        inventory staged over it, and no finding joined to a package that is not there."""
+    def test_bytes_one_scanner_only_recorded_are_not_parsed_over_by_another(self, tmp_path, monkeypatch):
+        """An http scanner's run records the document; an https scanner's run then sees the same bytes. One row,
+        no inventory written over it, and no finding joined to a package that is not there."""
         write(tmp_path, "plain", data("basic", base_url="http://one.example:8228/v2"))
         write(tmp_path, "tls", data("basic", base_url="https://two.example:8228/v2"))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
-        run_against(monkeypatch, instance())
+        runconfig.serve(monkeypatch, tmp_path)
+        run_against(monkeypatch, instance(), runconfig.config("plain"))
+        run_against(monkeypatch, instance(), runconfig.config("tls"))
         assert SbomDocument.objects.filter(content_digest=CONTENT).count() == 1
         assert Package.objects.count() == 0 and edge_count("FOUND_IN_PACKAGE__anchore") == 0
         assert len({key[1] for key in findings()}) == 1 and len(findings()) >= 2

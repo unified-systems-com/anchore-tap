@@ -13,6 +13,7 @@ from tap_plugin.anchore.collectors.anchore_collector import store
 from tap_plugin.anchore.tests.test_anchore_credential import data, envelope
 from tap_plugin.anchore.tests.test_collector_run import DIGEST, Instance, findings, no_sockets, run_against, vuln  # noqa: F401 — no_sockets is autouse
 from tap_plugin.anchore.tests.test_collector_scope import configure
+from tap_plugin.anchore.tests import runconfig
 
 
 def node(ref: str, name: str) -> dict:
@@ -80,13 +81,13 @@ class TestTheDocument:
 
 class TestSettings:
     def test_the_default_and_the_envelopes_value(self):
-        assert cred.credential_from_envelope(envelope(payload=data())).settings.max_batch_rows == 5000
-        assert cred.credential_from_envelope(envelope(payload=data(limits={"max_batch_rows": 100}))).settings.max_batch_rows == 100
+        assert runconfig.from_envelope(envelope(payload=data())).settings.max_batch_rows == 5000
+        assert runconfig.from_envelope(envelope(payload=data(limits={"max_batch_rows": 100}))).settings.max_batch_rows == 100
 
     @pytest.mark.parametrize("rows", [0, 99, 200001, "5000", None])
     def test_a_value_out_of_range_is_refused(self, rows):
-        with pytest.raises(cred.CredentialError):
-            cred.credential_from_envelope(envelope(payload=data(limits={"max_batch_rows": rows})))
+        with pytest.raises(cred.SettingsError):
+            runconfig.from_envelope(envelope(payload=data(limits={"max_batch_rows": rows})))
 
 
 @pytest.mark.django_db

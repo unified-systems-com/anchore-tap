@@ -12,13 +12,13 @@ import pytest
 import requests
 
 from tap_plugin.anchore import client as cl
-from tap_plugin.anchore import credential as cred
 from tap_plugin.anchore.collectors.anchore_collector.gate import SPEC_PATH, fetch_instance_extract, previous_spec_served, run_selftest
 from tap_plugin.anchore.collectors.anchore_collector.manifest import shipped_manifest
 from tap_plugin.anchore.collectors.anchore_collector.selftest import ERROR, PASS, WARN
 from tap_plugin.anchore.collectors.anchore_collector.validate import validate_body
 from tap_plugin.anchore.tests.fakes import FakeTransport, response
 from tap_plugin.anchore.tests.test_anchore_credential import envelope
+from tap_plugin.anchore.tests import runconfig
 
 CONTRACT = Path(__file__).resolve().parents[1] / "contract"
 VENDOR = Path(__file__).resolve().parent / "vendor" / "openapi-2.20.0.json"
@@ -43,7 +43,7 @@ def spec() -> dict:
 
 def client_for(spec_response) -> tuple[cl.ReadOnlyClient, FakeTransport]:
     transport = FakeTransport({SPEC_PATH: spec_response})
-    credential = cred.credential_from_envelope(envelope())
+    credential = runconfig.from_envelope(envelope())
     return cl.ReadOnlyClient(credential, transport=transport, sleep=lambda s: None), transport
 
 

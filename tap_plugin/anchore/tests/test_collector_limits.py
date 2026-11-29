@@ -14,12 +14,13 @@ from tap_plugin.anchore.tests.fakes import FakeTransport, response
 from tap_plugin.anchore.tests.test_anchore_credential import data, envelope
 from tap_plugin.anchore.tests.test_collector_run import DIGEST, OTHER, findings, no_sockets, run_against, vuln  # noqa: F401 — no_sockets is autouse
 from tap_plugin.anchore.tests.test_collector_scope import configure, latest_run, not_read, read_images, two_images
+from tap_plugin.anchore.tests import runconfig
 
 MIB = 1024 * 1024
 
 
 def credential(**limits):
-    return cred.credential_from_envelope(envelope(payload=data(limits=limits) if limits else data()))
+    return runconfig.from_envelope(envelope(payload=data(limits=limits) if limits else data()))
 
 
 def ticking(monkeypatch, seconds: float) -> None:
@@ -41,11 +42,23 @@ class TestSettings:
 
     @pytest.mark.parametrize(
         "limits",
-        [{"max_response_mib": 0}, {"max_response_mib": 1025}, {"max_response_mib": "64"}, {"max_response_mib": 1.5}, {"max_run_minutes": 0}, {"max_run_minutes": 10081}, {"max_run_minutes": None}, {"max_seconds": 5}],
+        [{"max_response_mib": 0}, {"max_response_mib": 1025}, {"max_response_mib": "64"}, {"max_response_mib": 1.5}, {"max_run_minutes": 0}, {"max_run_minutes": 10081}, {"max_seconds": 5}],
     )
     def test_a_limit_out_of_range_or_unknown_is_refused(self, limits):
-        with pytest.raises(cred.CredentialError):
-            cred.credential_from_envelope(envelope(payload=data(limits=limits)))
+        with pytest.raises(cred.SettingsError):
+            runconfig.from_envelope(envelope(payload=data(limits=limits)))
+
+
+    @pytest.mark.parametrize("limit", ["max_response_mib", "max_batch_rows", "max_run_minutes"])
+    def test_every_limit_must_be_stated(self, limit):
+        """No limit is taken from an absence: null states that a run has no time limit."""
+        _, settings = runconfig.split(data())
+        del settings["limits"][limit]
+        with pytest.raises(cred.SettingsError):
+            cred.credential_from(cred.connection_from_secret("anchore:a", cred.KIND, runconfig.split(data())[0]), settings)
+
+    def test_null_states_no_time_limit(self):
+        assert runconfig.from_envelope(envelope(payload=data(limits={"max_run_minutes": None}))).settings.max_run_minutes is None
 
 
 class TestResponseCap:

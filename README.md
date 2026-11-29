@@ -25,6 +25,26 @@ requirement reaches `Implemented` before a recorded response replaces its assump
   layer, shaped once Anchore's data is on the grid. This plugin writes nothing to `compliance_core`.
 - Pages and panels: a later spec, once there is data to look at.
 
+## Upgrading to tap 0.6
+
+This release runs on tap 0.6.1 (`requires_tap >=0.6.1`) and is breaking in three ways:
+
+- **Run configurations.** The envelope now holds only `base_url`, `scheme`, `ca_bundle` and the credential
+  fields. `account`, `scope`, `inventory_max_age_hours`, `limits`, `create` and `annotation_excluded_keys` move
+  to a run configuration's settings (`schemas/anchore_run_configuration.schema.json`), and every one of them is
+  required. An envelope that still carries any of them is refused. To move an existing envelope, take those keys
+  out of it and create one configuration of `anchore:anchore` whose `secret_ref` names the envelope
+  (`tap_cares.services.create_run_configuration`, which needs `cares.configure`, or a boot profile's
+  `configurations` entry). Its settings hold the keys you took out, with the missing ones filled with the values
+  the plugin used before (`schemas/examples/anchore.settings.example.json`: 64 MiB, 5000 rows, no time limit,
+  Kubernetes on, ECS off, 24 hours, no excluded keys). One configuration is one instance and account; two
+  accounts on one instance are two configurations naming the same envelope.
+- **Migrations reset** to one `0001_baseline` on tap_grid's `0001_baseline`. A grid from v0.1.11 or earlier is
+  reloaded, not upgraded.
+- **The observation command** takes `--settings <file>` with `--key`, because the account to observe is a
+  setting. The open question it answers first, whether a credential authenticates without the
+  `x-anchore-account` header, decides whether the account stays a setting.
+
 ## Read first
 
 `specs/spec-anchore-v0.md`: identity, philosophy, every requirement with acceptance criteria, the model
@@ -42,14 +62,15 @@ writes nothing to the grid.
    it into chat.
 2. From a core checkout with a virtualenv holding `requests`, `jsonschema` and `django`:
    `TAP_SECRETS_ROOT=<private dir> PYTHONPATH=<core checkout>:<this checkout> python -m tap_plugin.anchore.observe --list`
-   then `--key <name> --dry-run`, then `--key <name>`.
+   then `--key <name> --dry-run`, then `--key <name> --settings <settings file>`, where the settings file is a
+   copy of `tap_plugin/anchore/schemas/examples/anchore.settings.example.json` with your account filled in.
 3. Run it once per credential scheme and per instance. Recordings stay local; commit a fixture only after
    reviewing a trimmed copy.
 
 ## Choosing what a run reads
 
-An Anchore account can hold far more images than are deployed, so the envelope says which ones a run reads
-(`req-anchore-scope`). One setting is required and has no default:
+An Anchore account can hold far more images than are deployed, so the run configuration's settings say which
+ones a run reads (`req-anchore-scope`). This one has no value before run configurations to fall back on:
 
     "scope": {"running_only": true}
 
@@ -57,19 +78,21 @@ An Anchore account can hold far more images than are deployed, so the envelope s
   is everything running.
 - `false` reads every image on the instance.
 
-An envelope without it is refused, including one written for v0.1.3. The optional settings:
+Settings without it are refused. Every other setting is required too, except the three selector lists:
 
 | setting | meaning |
 | --- | --- |
-| `scope.aws_account_ids` | Running in ECS in these accounts (read from the container's ARN). |
-| `scope.context_prefixes` | Running in an inventory context that begins with one of these; `prod-east/` is one cluster. |
-| `scope.repository_prefixes` | Registry and repository begin with one of these. Narrows what is read in either mode, and what the runtime inventory writes: a running container whose image is outside them is not written. |
-| `inventory_max_age_hours` | How recently Anchore must have seen a record for it to count as running. Default 24. |
-| `limits.max_response_mib` | The largest response body read, in MiB. Default 64, up to 1024. A larger body is not read and is listed as not read. Raise it for very large SBOMs. |
-| `limits.max_batch_rows` | The most rows one batch of a run holds. Default 5000. A larger run is written as several batches, so one failed write does not lose the whole run. |
-| `limits.max_run_minutes` | How long a run may keep starting new image reads. Unset by default: no limit. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
-| `create.ecs` | Default false. True creates the `aws_core` ECS container, task, service and cluster nodes the grid lacks for the selected containers. Read the spec's "Concerns to recognise in the field" first. |
-| `create.kubernetes` | Default true. Writes the Kubernetes cluster, namespace, node, pod and container objects behind the running containers in scope, into `computing_core`'s Kubernetes types (v0.10.4 or later). |
+| `account` | The Anchore account read, part of every key, sent as `x-anchore-account`. Required. |
+| `scope.aws_account_ids` | Optional. Running in ECS in these accounts (read from the container's ARN). |
+| `scope.context_prefixes` | Optional. Running in an inventory context that begins with one of these; `prod-east/` is one cluster. |
+| `scope.repository_prefixes` | Optional. Registry and repository begin with one of these. Narrows what is read in either mode, and what the runtime inventory writes: a running container whose image is outside them is not written. |
+| `inventory_max_age_hours` | How recently Anchore must have seen a record for it to count as running. 24 before run configurations. |
+| `limits.max_response_mib` | The largest response body read, in MiB, up to 1024; 64 before. A larger body is not read and is listed as not read. Raise it for very large SBOMs. |
+| `limits.max_batch_rows` | The most rows one batch of a run holds; 5000 before. A larger run is written as several batches, so one failed write does not lose the whole run. |
+| `limits.max_run_minutes` | How long a run may keep starting new image reads; null states no limit, as before. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
+| `create.ecs` | True creates the `aws_core` ECS container, task, service and cluster nodes the grid lacks for the selected containers; false before. Read the spec's "Concerns to recognise in the field" first. |
+| `create.kubernetes` | Writes the Kubernetes cluster, namespace, node, pod and container objects behind the running containers in scope, into `computing_core`'s Kubernetes types; true before. |
+| `annotation_excluded_keys` | Annotation keys never stored, beside the ones `computing_core` refuses; an empty list excludes nothing more. |
 
 Where `aws_core` is installed, each selected ECS container is joined to the `aws_core` container with the same ARN by `RUNS_IMAGE` to its image; nothing on that container is written, and one the grid does not have is counted on the scan run.
 
@@ -104,10 +127,11 @@ which means unobserved, not "no base". Add your base images to Anchore to fill i
 
 ## Running the collector
 
-The collector reads every credential in scope `anchore` under the secrets root, so do the first session above
-first and keep the envelope. Per instance it checks that `GET /account` names the configured account, runs
+A run reads one run configuration: the envelope its `secret_ref` names and its settings. Do the first session
+above first and keep the envelope. It checks that `GET /account` names the configured account and confirms that
+account with core, which ends a run misconfigured if the configuration's previous run reached another; then it runs
 the self-test against the instance's own API description, lists the images, and for each analyzed image reads
-the vulnerabilities and the three SBOM formats, then submits one GRIFT batch.
+the vulnerabilities and the three SBOM formats, then submits its GRIFT.
 
 What lands on the grid: an Anchore scanner, one scan run per collection (probe results, self-test verdict, and
 every scope read or *not read* with the reason) and one finding per vulnerability assertion, all holding
@@ -117,19 +141,18 @@ edges from findings to the image host and, only where it already exists with exa
 shared vulnerability. A scope that was not read is never a clean result, and a read that failed leaves the
 findings it would have updated as they were.
 
-To try it, boot a profile that installs `computing_core` v0.10.6, `compliance_core` v0.8.11 and this plugin at
-`v0.1.5` (the `ci` record in `tap_plugin/anchore/boot/ci.boot.json` is a working list), run `manage.py boot` so the
-collector node is reconciled, and fire the collector as the scheduler actor:
+To try it, boot a profile that installs the plugins the `ci` record in `tap_plugin/anchore/boot/ci.boot.json`
+lists, create a configuration (above), and fire the collector with it as the scheduler actor:
 
     with acting_as(get_builtin_actor(SCHEDULER)):
-        job = run_collection(collector, caller_context=CallerContext(), manual_run=True, manual_run_source="dev-test")
+        job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="dev-test")
 
-then read the job's `status`, `summary` and `results`. With no credential the job fails as unconfigured, which is
-the intended refusal. Not yet built: findings linked to packages, source and application reads, VEX and inventory.
+then read the job's `status`, `summary` and `results`. With no envelope loaded the job fails as not configured,
+which is the intended refusal.
 
 ## Standing it up
 
 The plugin's own tests run in the stack described by `tap_plugin/anchore/boot/ci.boot.json`:
 `spawn-session.sh <label> --from 'git+https://github.com/unified-systems-com/anchore-tap@<rev>#ci' --dev-plugins anchore`,
-then `pytest --pyargs tap_plugin.anchore.tests`. The record pins `computing_core` v0.10.6 and
-`compliance_core` v0.8.11 at tags, and this plugin at its own release.
+then `pytest --pyargs tap_plugin.anchore.tests`. The record pins `computing_core`, `compliance_core` and
+`aws_core` at their tap 0.6 reset releases, and this plugin at its own release.

@@ -8,6 +8,7 @@ from tap.runtime_secrets import SecretEnvelope
 from tap_plugin.anchore import credential as cred
 from tap_plugin.anchore import scope
 from tap_plugin.anchore.tests.test_anchore_credential import data, envelope
+from tap_plugin.anchore.tests import runconfig
 
 NOW = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 D1, D2, D3, D4 = ("sha256:" + c * 64 for c in "abcd")
@@ -43,16 +44,16 @@ class TestSettings:
     def test_running_only_must_be_stated(self):
         for payload in ({}, {"scope": {}}, {"scope": {"context_prefixes": ["prod/"]}}):
             without = {k: v for k, v in data().items() if k != "scope"} | payload
-            with pytest.raises(cred.CredentialError):
-                cred.credential_from_envelope(envelope(payload=without))
+            with pytest.raises(cred.SettingsError):
+                runconfig.from_envelope(envelope(payload=without))
 
     def test_true_and_false_are_both_accepted_and_kept(self):
         for choice in (True, False):
-            got = cred.credential_from_envelope(envelope(payload=data(scope={"running_only": choice}))).settings
+            got = runconfig.from_envelope(envelope(payload=data(scope={"running_only": choice}))).settings
             assert got.running_only is choice
 
     def test_the_other_settings_default(self):
-        got = cred.credential_from_envelope(envelope(payload=data(scope={"running_only": True}))).settings
+        got = runconfig.from_envelope(envelope(payload=data(scope={"running_only": True}))).settings
         assert got == scope.Settings(running_only=True)
         assert got.create_kubernetes is True
         assert got.create_ecs is False
@@ -70,7 +71,7 @@ class TestSettings:
             inventory_max_age_hours=6,
             create={"kubernetes": False, "ecs": True},
         )
-        got = cred.credential_from_envelope(envelope(payload=payload)).settings
+        got = runconfig.from_envelope(envelope(payload=payload)).settings
         assert got == scope.Settings(False, ("123456789012",), ("prod-east/",), (f"{ECR}/platform/",), 6, False, True)
         assert got.has_running_selector
 
@@ -94,12 +95,12 @@ class TestSettings:
         ],
     )
     def test_strict_settings_are_refused(self, over):
-        with pytest.raises(cred.CredentialError):
-            cred.credential_from_envelope(envelope(payload=data(**over)))
+        with pytest.raises(cred.SettingsError):
+            runconfig.from_envelope(envelope(payload=data(**over)))
 
     def test_the_recorded_form_holds_every_setting_and_no_credential(self):
         payload = data(scope={"running_only": True, "context_prefixes": ["prod/"]})
-        credential = cred.credential_from_envelope(envelope(payload=payload))
+        credential = runconfig.from_envelope(envelope(payload=payload))
         recorded = credential.settings.as_recorded()
         assert recorded["scope"]["context_prefixes"] == ["prod/"]
         assert recorded["scope"]["running_only"] is True

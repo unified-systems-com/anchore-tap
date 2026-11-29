@@ -131,11 +131,11 @@ class TestKubernetes:
         assert all(n.annotations == {"owner": "platform"} for n in all_of("namespace"))
 
     def test_the_old_allowlist_setting_is_refused(self, tmp_path, monkeypatch):
-        """An envelope written for the allowlist would now store every key, so it is refused, not reinterpreted."""
+        """Settings written for the allowlist would now store every key, so it is refused, not reinterpreted."""
         from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollectorError
 
         configure(tmp_path, monkeypatch, {"running_only": True}, annotation_allowlist=["owner"])
-        with pytest.raises(AnchoreCollectorError, match="no usable credential"):
+        with pytest.raises(AnchoreCollectorError, match="settings"):
             run_against(monkeypatch, cluster())
         assert [len(all_of(kind)) for kind in TYPES] == [0, 0, 0, 0, 0]
 

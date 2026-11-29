@@ -51,9 +51,10 @@ Six consequences shape v0:
 
 | RID | Name | Status | Notes |
 | --- | --- | --- | --- |
-| req-anchore-connection | [Connection And Credential](#connection-and-credential) | Proposed | One operator-owned secret envelope per Anchore instance and account holds the credential and its connection settings; never fields on a node |
+| req-anchore-connection | [Connection And Credential](#connection-and-credential) | Proposed | One operator-owned secret envelope per Anchore instance holds the credential and what reaching the instance needs; never fields on a node |
+| req-anchore-run-configuration | [Run Configuration](#run-configuration) | In Development | Each run reads one run configuration: its settings name the account and what to read, its secret_ref the envelope; every setting is required |
 | req-anchore-client | [The Read-Only Client](#the-read-only-client) | Proposed | A thin `requests` client, GET only, cursor paging, timeouts, backoff, TLS verification on |
-| req-anchore-limits | [Operator Limits](#operator-limits) | In Development | The response size cap and a run time limit, set per instance in the envelope |
+| req-anchore-limits | [Operator Limits](#operator-limits) | In Development | The response size cap, the batch size and a run time limit, set per run configuration |
 | req-anchore-observe | [The Trial Observation Command](#the-trial-observation-command) | Proposed | A read-only command that records what an instance returns, in a fixed order, locally, so shapes are observed before they are parsed |
 | req-anchore-probe | [Probe And Provenance](#probe-and-provenance) | In Development | Version, status and feed freshness read first and recorded on the scan run |
 | req-anchore-selftest | [Per-Run Schema Self-Test](#per-run-schema-self-test) | In Development | The instance's own spec is checked against the committed extract before any data is read; error, warn or pass |
@@ -90,24 +91,18 @@ RID: `req-anchore-connection`
 
 Status: `Proposed`
 
-How the collector knows which Anchore to read and how to authenticate. The base URL, the account to scope to, an optional CA bundle and the credential live together in one operator-owned secret envelope per Anchore instance and account, never in a field on a grid node: whoever can edit a node must not be able to point a credential at another host (the same rule `grype-tap` states for its settings), and keeping the host and the credential in one file means editing a second file cannot redirect it either.
+How the collector reaches an Anchore instance and authenticates. The base URL, an optional CA bundle, the scheme and the credential live together in one operator-owned secret envelope per Anchore instance, never in a field on a grid node: whoever can edit a node must not be able to point a credential at another host (the same rule `grype-tap` states for its settings), and keeping the host and the credential in one file means editing a second file cannot redirect it either. The envelope holds the credential and exactly what an envelope-only liveness check needs to reach the host and authenticate; which account to read, and everything else a run decides, is the run configuration's (`req-anchore-run-configuration`; ruled 2026-11-27, maintainer, replacing the earlier rule that kept the account with the credential, because that rule allowed only one account per envelope).
 
 #### Implementation
 
-The secret is a plugin secret, not a core one: its consumer is the Anchore collector, so the envelope's scope is `anchore` (the consumer, never the issuer), its key is chosen by the operator to name the instance and account, and the file is `<key>.secret.json` under the secrets root, never in a repository. Its kind is `anchore_api_credential`, a kind this plugin owns: the collector validates `data` against the plugin's JSON Schema (`tap_plugin/anchore/schemas/anchore_api_credential.schema.json`, strict, a `description` on the top level and every field) with `require_secret_kind` before any request. `data` holds:
+The secret is a plugin secret, not a core one: its consumer is the Anchore collector, so the envelope's scope is `anchore` (the consumer, never the issuer), its key is chosen by the operator to name the instance, and the file is `<key>.secret.json` under the secrets root, never in a repository. Its kind is `anchore_api_credential`, a kind this plugin owns: the collector validates `data` against the plugin's JSON Schema (`tap_plugin/anchore/schemas/anchore_api_credential.schema.json`, strict, a `description` on the top level and every field) with `require_secret_kind` before any request. `data` holds:
 
 - `base_url`: the API root including `/v2`; it is `http://` or `https://` as written (`req-anchore-connection-4`), and the hosted URL and an on-prem `https://<host>:<port>/v2` both fit. Required.
-- `account`: the Anchore account the credential reads, part of every key; sent as `x-anchore-account` where the instance needs it. Required.
-- `ca_bundle`: the absolute path of a PEM file on the host, never its contents. Optional.
-- `annotation_excluded_keys`: annotation keys never stored, added to the keys `computing_core` refuses (`req-anchore-inventory-kubernetes-5`). Optional. It replaces `annotation_allowlist`, which is no longer accepted: an envelope that still carries it is refused, because read under the new rule it would store every key its author meant to leave out.
-- `scope`: which images the collector reads (`req-anchore-scope`). Required, and within it `running_only` is required: `true` for images Anchore reports as running, `false` for every image on the instance.
-- `inventory_max_age_hours`, `create`: how recent a running record must be, and which runtime records are written as nodes (`req-anchore-scope`). Optional.
-- `limits`: the response size cap and the run time limit (`req-anchore-limits`). Optional.
 - `scheme`: `basic`, `api_key` or `bearer`, which selects the credential fields and admits no others. `basic` has `username` and `password`; `api_key` has `key`, sent as the user `_api_key` that Anchore documents; `bearer` has `token`, a token already minted and held in the envelope. The client never calls a token endpoint, because obtaining a token is a POST and the client sends only GET; minting and renewing the token is the operator's, out of band, and a change to any value takes effect on restart.
 
-The envelope's description states the least-privilege shape: a read-only Anchore role for the named account. Which of the three schemes the hosted service accepts, and what a read-only credential can read, is unknown until the trial (see the differences ledger).
+The envelope's description states the least-privilege shape: a read-only Anchore role. Which of the three schemes the hosted service accepts, and what a read-only credential can read, is unknown until the trial (see the differences ledger).
 
-The collector reads every envelope in scope `anchore`; each one is one Anchore instance and account and yields one scanner, whose key is derived from the canonical root of `base_url` and the account (`req-anchore-scope-walk-4`). Whether the collector is configured is a health probe on the presence of at least one envelope, not a flag on a file. An envelope that fails validation fails only its own instance's run, visibly, naming `anchore:<key>`; other instances still run.
+A run reads only the envelope its run configuration's `secret_ref` names; together they are one Anchore instance and account and yield one scanner, whose key is derived from the canonical root of `base_url` and the configuration's account (`req-anchore-scope-walk-4`). Whether the collector is configured is the configuration's self-test: the envelope resolves, its `data` is valid, and the settings are valid. An envelope or settings that fail validation fail only that configuration's run, visibly, naming `anchore:<key>`; other configurations still run.
 
 These credentials are undetectable by the secret scanner: a password, an Anchore API key and a bearer token carry no issuer prefix, so no `CredentialPattern` is added and no entropy rule is used (an entropy rule was measured to produce only false positives). Protection rests on the envelope layer, the leak guard and `.gitignore`, and on redaction: the credential is passed to `requests` as an auth tuple or a header, never interpolated into a URL, any object holding it omits it from its `__repr__`, and a failure names `anchore:<key>`, never a value. Nothing in this section is read from a node, and the credential value never appears in a log, a scan-run field or an error message.
 
@@ -120,13 +115,47 @@ These credentials are undetectable by the secret scanner: a password, an Anchore
 | req-anchore-connection-3 | Scheme Is Declared | Proposed | The envelope names Basic, API key or bearer; an unknown scheme refuses the run before any request, and the bearer scheme uses a token supplied in the envelope, never one the client fetches. | The accepted schemes on the hosted service are not observed. |
 | req-anchore-connection-4 | Scheme Is The Operator's | Proposed | A `base_url` is `http://` or `https://` exactly as written and the client never changes it; any other scheme is refused before any request. The scheme is part of the scanner's key, so the two are different scanners. An instance read over plain http has its credential and every response cross the network unencrypted, so each run records a `PLAINTEXT_TRANSPORT` warning and the observation command prints one. | The first version refused plain http with no override. It is now the operator's choice, stated and warned, because the operator knows the network the instance is on; a FedRAMP deployment should still use https. Anchore's on-prem docs show an `http://` example on port 8228. Nothing else relaxes: no redirect, no userinfo, requests bound to the configured root. |
 | req-anchore-connection-5 | Redirects Are Refused | Proposed | The client follows no redirect: a 3xx response is an error recorded on the run, so the credential can never reach another origin (host, port or scheme). | A negative test redirects to the same host on another port and to another host, and expects the refusal before any second request. |
-| req-anchore-connection-6 | Account Is Required And In The Key | Proposed | The `account` setting is required; a run with none is refused before any request, and the scanner key always includes it. The effective account is read from `GET /account` and a mismatch with the setting is an error (`req-anchore-probe-4`). | Whether Anchore reports the effective account, and whether the header is needed for a credential's own account, is unobserved. |
+| req-anchore-connection-6 | Account Is Required And In The Key | Proposed | The run configuration's `account` setting is required; settings without it refuse the run before any request, and the scanner key always includes it. The effective account is read from `GET /account` and a mismatch with the setting is an error (`req-anchore-probe-4`). | Whether a credential authenticates without the `x-anchore-account` header is unobserved; Anchore's documentation says `/account` answers for the authenticated user with the header applied. If an observation shows the login needs the header, the account returns to the envelope under the liveness test. |
 | req-anchore-connection-7 | Strict Base URL | Proposed | A `base_url` with userinfo, a query or a fragment is refused before any request; host and scheme are lower-cased, the path is preserved as configured, and tests assert that `/v2` and `/V2`, and two different ports, give different scanner keys. | One instance must have one key, however its URL is spelled. |
-| req-anchore-connection-8 | One Envelope Per Instance And Account | Proposed | Each Anchore instance and account is one envelope in scope `anchore` holding its settings and credential together; the collector reads every envelope in that scope, and no setting is read from a node or a second file. | Editing another file must not redirect a credential. |
-| req-anchore-connection-9 | Duplicate Scanner Key Is Refused | Proposed | Two envelopes that yield the same scanner key (the same canonical root and account) refuse the run before any request, naming both keys. | A finding set from two credentials for one scanner would be ambiguous. |
+| req-anchore-connection-8 | One Envelope Per Instance | Proposed | An envelope in scope `anchore` holds one instance's base URL, CA bundle, scheme and credential together and nothing else; a run reads only the envelope its configuration names, and no connection setting is read from a node, a configuration or a second file. | Editing another file must not redirect a credential. Several configurations may name one envelope, one per account. |
+| req-anchore-connection-9 | One Scanner Is Never Read Twice At Once | Proposed | Two configurations may yield the same scanner key (the same canonical root and account); their runs never overlap, so one scanner's findings are never resolved from two reads taken at different times. The collector declares `OVERLAP_WITHIN_CONFIGURATION` and `OVERLAP_ACROSS_CONFIGURATIONS` false. | Before run configurations, two envelopes with one scanner key were both refused at discovery. Refusing a duplicate across configurations would need a check core does not offer. |
 | req-anchore-connection-10 | Strict Credential Schema | Proposed | The `anchore_api_credential` data schema is strict: the fields of the named scheme only, none missing, every field described; a wrong kind or shape fails that instance's run before any request, naming `anchore:<key>` and never a value. | The consumer owns kind validation. |
 | req-anchore-connection-11 | Undetectability Is Recorded | Proposed | The spec states that these credentials have no scannable shape and that no pattern or entropy rule covers them; a test asserts no `CredentialPattern` was added for them. | Silence would look like coverage. |
 | req-anchore-connection-12 | No Credential In A URL Or A Repr | Proposed | The credential reaches `requests` as an auth tuple or header only; no URL, `__repr__`, log line or exception text contains it, and a test fails a request with each scheme and searches all of them. | Extends `req-anchore-connection-2`. |
+
+### Run Configuration
+----
+RID: `req-anchore-run-configuration`
+
+Status: `In Development`
+
+Each run of the collector reads one run configuration (`req-tap-cares-runconfig-schema`, tap 0.6.0). The configuration's `secret_ref` names the `anchore_api_credential` envelope that reaches the instance (`req-anchore-connection`), and its settings say which account to read and what to read. The settings schema is the plugin's own (`tap_plugin/anchore/schemas/anchore_run_configuration.schema.json`, strict, a `description` on the top level and every field), declared on the collector as `CONFIG_SCHEMA` at `CONFIG_SCHEMA_VERSION` 1, and the envelope's schema is declared as `SECRET_KINDS`.
+
+#### Implementation
+
+The settings, every one required, so no choice is taken from an absence (ruled 2026-11-27, maintainer):
+
+- `account`: the Anchore account, part of every key, sent as `x-anchore-account` on every request.
+- `scope`: which images are read (`req-anchore-scope`); `scope.running_only` is required within it, and the three selectors may be absent, because an empty selector list is refused.
+- `inventory_max_age_hours`: how recent a running record must be (`req-anchore-scope`).
+- `limits`: `max_response_mib`, `max_batch_rows` and `max_run_minutes`, each required; `max_run_minutes` null states that a run has no time limit (`req-anchore-limits`).
+- `create`: `kubernetes` and `ecs`, each required (`req-anchore-scope`, `req-anchore-shared`).
+- `annotation_excluded_keys`: annotation keys never stored, beside the keys `computing_core` refuses (`req-anchore-inventory-kubernetes-5`); an empty list excludes nothing more. Settings that still carry `annotation_allowlist` are refused, because read under the new rule they would store every key their author meant to leave out.
+
+The plugin ships no configuration: a configurable collector's configurations come from an operator or a boot profile's `configurations` section (`req-tap-cares-runconfig-seed-guard-2`). `schemas/examples/anchore.settings.example.json` holds the values the plugin used before run configurations (64 MiB, 5000 rows, no time limit, Kubernetes on, ECS off, 24 hours), which are the values to seed when moving an existing envelope.
+
+At run start the collector resolves the envelope and validates it and the settings; either failing ends the run before any request, naming `anchore:<key>`. The probe then reads `GET /account` and requires the configured account (`req-anchore-probe-4`), and the collector confirms that account with core (`confirm_account`) before its first batch, so core ends a run misconfigured when this configuration's previous run reached another account (`req-tap-cares-runconfig-credential-6`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | --- | --- | --- |
+| req-anchore-run-configuration-1 | One Configuration Per Run | Implemented | A run reads only its configuration's settings and the one envelope its `secret_ref` names; it reads no other envelope in scope `anchore`, and a `secret_ref` in any other scope is refused before it is resolved. | `tests/test_collector_run.py`. Core checks the envelope's kind (`SECRET_KINDS`), not its scope. |
+| req-anchore-run-configuration-2 | Every Setting Is Required | Implemented | Settings missing `account`, `scope.running_only`, `inventory_max_age_hours`, any `limits` key, either `create` key or `annotation_excluded_keys` are refused before any request, naming no value. | `tests/test_collector_limits.py`, `tests/test_anchore_credential.py` |
+| req-anchore-run-configuration-3 | The Envelope Holds No Run Setting | Implemented | The envelope schema refuses `account`, `scope`, `inventory_max_age_hours`, `limits`, `create` and `annotation_excluded_keys`; an envelope in the old combined shape is refused. | `tests/test_anchore_credential.py` |
+| req-anchore-run-configuration-4 | The Account Is Confirmed With Core | Implemented | After `GET /account` names the configured account, the run calls `confirm_account` with it before any batch; core's refusal ends the run with nothing written. | `tests/test_collector_run.py` |
+| req-anchore-run-configuration-5 | The Run Records Its Configuration | Implemented | The scan run's `settings` carry the configuration's entity id and version beside the settings as applied. | `tests/test_collector_run.py` |
+| req-anchore-run-configuration-6 | Self-Test Reads The Configuration | Implemented | `self_test(config)` passes when the envelope resolves and the envelope and settings validate, and reports `NOT_CONFIGURED` otherwise; it makes no request. | `tests/test_collector_run.py` |
 
 ### The Read-Only Client
 ----
@@ -155,17 +184,19 @@ RID: `req-anchore-limits`
 
 Status: `In Development`
 
-Two resource limits the operator sets per Anchore instance, in the envelope's optional `limits` object. They live in the envelope for the same reason the scope settings do (`unified-systems-com/tap#907`).
+Three resource limits the operator sets per run configuration, in the settings' required `limits` object (`req-anchore-run-configuration`).
 
 #### Implementation
 
-| setting | type | default | meaning |
+| setting | type | value before run configurations | meaning |
 | --- | --- | --- | --- |
 | `limits.max_response_mib` | integer, 1 to 1024 | `64` | The largest response body the client reads, in mebibytes. |
 | `limits.max_batch_rows` | integer, 100 to 200000 | `5000` | The most rows, nodes and edges together, one batch of a run holds. |
-| `limits.max_run_minutes` | integer, 1 to 10080 | unset: no limit | How long a run against this instance may keep starting new reads, counted from its first request. |
+| `limits.max_run_minutes` | integer, 1 to 10080, or null | null: no limit | How long a run may keep starting new reads, counted from its first request. |
 
-**The response cap.** It was a constant of 64 MiB; the default is the same number. A body the instance declares larger than the cap, or that grows past it while streaming, is not read: the read fails as it did before and its scope is recorded as not read. Nothing is truncated. The largest bodies are SBOMs, so raising the cap is how an operator reads a very large one, and lowering it bounds memory on a small host.
+Each is required; none has a default in code.
+
+**The response cap.** It was a constant of 64 MiB. A body the instance declares larger than the cap, or that grows past it while streaming, is not read: the read fails as it did before and its scope is recorded as not read. Nothing is truncated. The largest bodies are SBOMs, so raising the cap is how an operator reads a very large one, and lowering it bounds memory on a small host.
 
 **The run time limit.** Checked before each image is started, and once more before the inventory steps that make further reads (ECS creation and the Kubernetes lists). Once the limit has passed:
 
@@ -174,7 +205,7 @@ Two resource limits the operator sets per Anchore instance, in the envelope's op
 - ECS creation and the Kubernetes writes, where enabled, are recorded as not read under `create:ecs` and `create:kubernetes`;
 - what was read is written, the run is recorded with its settings, and a warning says how many images were left.
 
-The limit does not cover the probe and self-test, which have their own ceilings, and it is per instance: a second envelope's run has its own clock. Images are read in the order the scope selects them, so a run that keeps hitting the limit keeps reading the same first images; there is no rotation in v0, and the not-read list is where that shows.
+The limit does not cover the probe and self-test, which have their own ceilings, and it is per run: another configuration's run has its own clock. Images are read in the order the scope selects them, so a run that keeps hitting the limit keeps reading the same first images; there is no rotation in v0, and the not-read list is where that shows.
 
 **The batch size.** A run hands the grid its rows in batches, and a batch is applied whole or not at all. One batch for a whole run makes the run depend on a single write, and parsed SBOMs make that write large. So a run over `limits.max_batch_rows` is split: nodes first, then edges, with each edge naming its ends by natural key so it resolves against what an earlier batch wrote. The cost is stated: a failure partway leaves the earlier batches on the grid.
 
@@ -184,13 +215,13 @@ All three settings are on the scan run's recorded settings.
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | --- | --- | --- |
-| req-anchore-limits-1 | The Cap Is The Operator's | Implemented | The client reads a body up to `limits.max_response_mib` and refuses a larger one; with the setting absent the cap is 64 MiB. | |
-| req-anchore-limits-2 | Strict Limits | Implemented | The schema refuses a value out of range, a non-integer, a null, and an unknown key under `limits`. | |
+| req-anchore-limits-1 | The Cap Is The Operator's | Implemented | The client reads a body up to `limits.max_response_mib` and refuses a larger one. | |
+| req-anchore-limits-2 | Strict Limits | Implemented | The schema refuses a missing limit, a value out of range, a non-integer, a null for any limit but `max_run_minutes`, and an unknown key under `limits`. | |
 | req-anchore-limits-3 | No New Image Past The Limit | Implemented | Once `limits.max_run_minutes` has passed since the run's first request, no further image is requested; each is recorded as not read naming the limit, and what was read is written. | |
 | req-anchore-limits-4 | Out Of Time Resolves Nothing | Implemented | A finding of an image the limit left unread stays in its prior state, and the inventory steps that read further are recorded as not read, not skipped silently. | |
-| req-anchore-limits-5 | No Limit By Default | Implemented | With `limits.max_run_minutes` absent, elapsed time is never a reason an image is not read. | |
+| req-anchore-limits-5 | No Time Limit When Stated | Implemented | With `limits.max_run_minutes` null, elapsed time is never a reason an image is not read. | |
 | req-anchore-limits-6 | Limits Are Recorded | Implemented | The scan run's settings carry both limits as they applied. | |
-| req-anchore-limits-7 | A Large Run Is Several Batches | Implemented | A run with more rows than `limits.max_batch_rows` is written as several batches in one document: the nodes in batches of that size, then the edges, each edge end that named a node by batch reference rewritten to name it by natural key. A run that fits is one batch, unchanged. If any such node's key cannot be stated the run is written as one batch and a warning says why. Where several envelopes are read in one run the smallest value applies. | `tests/test_batching.py`. A batch is applied whole or not at all, so a split run is no longer all-or-nothing: a failure leaves the earlier batches written. |
+| req-anchore-limits-7 | A Large Run Is Several Batches | Implemented | A run with more rows than `limits.max_batch_rows` is written as several batches in one document: the nodes in batches of that size, then the edges, each edge end that named a node by batch reference rewritten to name it by natural key. A run that fits is one batch, unchanged. If any such node's key cannot be stated the run is written as one batch and a warning says why. | `tests/test_batching.py`. A batch is applied whole or not at all, so a split run is no longer all-or-nothing: a failure leaves the earlier batches written. |
 
 ### The Trial Observation Command
 ----
@@ -202,7 +233,7 @@ An instrument for the first sessions against a real instance, and for any later 
 
 #### Implementation
 
-`tap_plugin/anchore/observe.py`, run as `python -m tap_plugin.anchore.observe --list` to see the envelopes and `--key <key>` to observe one (`--dry-run` prints the plan and sends nothing). It uses `credential.discover` and `client.ReadOnlyClient`, and takes every path from `contract/consumed.json` plus the instance's own `/openapi.json`. The order is: `/account` with and without the account header, the probe reads, the instance's spec compared with the committed extract by the same reducer, the first page of images and one sampled image's findings, SBOMs, VEX, annotations and policy check, then sources, application versions and the inventory lists. A response is saved as one JSON file with its status, the headers that cannot carry a credential, the names (never the values) of the request headers, and the body, under a private directory in the home directory outside any repository; the report prints shapes, counts and statuses, never a body, a credential, or an account or image name. A step whose prerequisite is missing, or whose operation needs a parameter the command cannot know, is recorded as *not read* with the reason. Recordings are never committed; a fixture is committed only after the operator has reviewed a trimmed copy.
+`tap_plugin/anchore/observe.py`, run as `python -m tap_plugin.anchore.observe --list` to see the envelopes and `--key <key> --settings <file>` to observe one, where the file holds a run configuration's settings (`schemas/examples/anchore.settings.example.json`), because the account is a setting and not the envelope's (`--dry-run` prints the plan and sends nothing and needs no settings). It uses `credential.discover` and `client.ReadOnlyClient`, and takes every path from `contract/consumed.json` plus the instance's own `/openapi.json`. The order is: `/account` with and without the account header, the probe reads, the instance's spec compared with the committed extract by the same reducer, the first page of images and one sampled image's findings, SBOMs, VEX, annotations and policy check, then sources, application versions and the inventory lists. A response is saved as one JSON file with its status, the headers that cannot carry a credential, the names (never the values) of the request headers, and the body, under a private directory in the home directory outside any repository; the report prints shapes, counts and statuses, never a body, a credential, or an account or image name. A step whose prerequisite is missing, or whose operation needs a parameter the command cannot know, is recorded as *not read* with the reason. Recordings are never committed; a fixture is committed only after the operator has reviewed a trimmed copy.
 
 #### Acceptance Criteria
 
@@ -372,9 +403,9 @@ Which images the collector reads, and which of Anchore's runtime records it turn
 
 #### Implementation
 
-**Where it is set.** Settings in the credential envelope's `data`, beside `annotation_excluded_keys`, validated by the same schema. They hold no secret. They live in the envelope because tap has no per-run collector configuration yet (`unified-systems-com/tap#907`); the code that reads them carries `# WORKAROUND(unified-systems-com/tap#907)`, and they move when that lands.
+**Where it is set.** The run configuration's settings (`req-anchore-run-configuration`), validated by the settings schema. They hold no secret. Before tap 0.6.0 they lived in the credential envelope, because tap had no per-run collector configuration (`unified-systems-com/tap#907`).
 
-| setting | value | default | meaning |
+| setting | value | value before run configurations | meaning |
 | --- | --- | --- | --- |
 | `scope.running_only` | boolean | none: required | `true` reads only images Anchore's inventory reports as running; `false` reads every image on the instance that passes the repository filter. |
 | `scope.aws_account_ids` | 12-digit AWS account ids | unset | Running in ECS in one of these accounts. |
@@ -384,9 +415,9 @@ Which images the collector reads, and which of Anchore's runtime records it turn
 | `create.kubernetes` | boolean | `true` | Write the Kubernetes objects Anchore reports (`req-anchore-inventory-kubernetes`). |
 | `create.ecs` | boolean | `false` | Write `aws_core` ECS nodes the grid does not have yet (`req-anchore-shared`). |
 
-**`scope.running_only` must be stated.** It has no default: an envelope must carry `scope.running_only`, set to `true` or to `false`, and one that does not fails validation and that instance is not read (ruled 2026-11-09, maintainer). The two choices behave very differently, in volume and in what happens to the findings of an image that stops running, so the operator makes the choice in writing. With `true` and nothing else set, the collector reads everything Anchore reports as running. With `false` it reads every image on the instance. Before this requirement a collector with no settings read every image; an envelope written for that version must add the setting before it is read again.
+**`scope.running_only` must be stated.** It has no default: the settings must carry `scope.running_only`, set to `true` or to `false`, and settings that do not fail validation and that configuration is not read (ruled 2026-11-09, maintainer). The two choices behave very differently, in volume and in what happens to the findings of an image that stops running, so the operator makes the choice in writing. With `true` and nothing else set, the collector reads everything Anchore reports as running. With `false` it reads every image on the instance. Before this requirement a collector with no settings read every image.
 
-Every other setting is optional. A list setting that is absent is not used. An empty list is refused by the schema, so "select nothing" cannot be configured by accident, and so is an unknown key.
+`inventory_max_age_hours` and both `create` keys are required too (`req-anchore-run-configuration-2`). The three selector lists may be absent: a list setting that is absent is not used. An empty list is refused by the schema, so "select nothing" cannot be configured by accident, and so is an unknown key.
 
 **What counts as running.** Anchore keeps an inventory record for up to 120 days after its agent last reported it, so presence in the inventory is not evidence of running. A record counts as running when its `last_seen` is within `inventory_max_age_hours` of the run's start. The window applies on both sides: a `last_seen` slightly ahead of the run's clock is a clock that runs fast and counts, and one further ahead than the window does not, since it would otherwise count as running for as long as its date stayed in the future. A record with no `last_seen`, or one outside the window, is not running: it selects nothing, creates nothing, and is counted on the run. Anchore's ECS container records carry no `last_seen` of their own, so an ECS container takes the `last_seen` of the `/inventories` item with the same context and image digest. That is the nearest evidence there is, and it is weaker than it looks: a context and a digest do not identify a container. Where two containers in one context run the same image, one recent sighting of the image makes both count as running, including one Anchore still lists but that has stopped. Whether `/ecs-containers` keeps records of stopped containers at all is unobserved (open question 3).
 
@@ -406,7 +437,7 @@ The two are a union. With neither set, every running record is selected. An item
 | `true` | the running selection, narrowed by the repository filter |
 | `false` | every image in Anchore's list that passes the repository filter, running or not |
 
-With `running_only` false the account and context settings do not narrow the images read, since they exist only for running records; they still decide which inventory records are written as nodes. An envelope that sets `running_only` false together with an account or context selector could be read as scoped when it is not, so the run says so: it lists `scope:selectors-do-not-narrow-images` in `scopes_not_read`, with the reason, on every such run.
+With `running_only` false the account and context settings do not narrow the images read, since they exist only for running records; they still decide which inventory records are written as nodes. Settings that set `running_only` false together with an account or context selector could be read as scoped when it is not, so the run says so: it lists `scope:selectors-do-not-narrow-images` in `scopes_not_read`, with the reason, on every such run.
 
 **A selector that cannot be read selects nothing.** If an inventory read fails after its retries, the selector that needed it is recorded on the run as not read, with the reason, and selects no image. The run never widens to every image because a selector failed.
 
@@ -435,7 +466,7 @@ From the vendor's file the image record carries `parent_digest` as a string with
 | `images_not_in_anchore` | selected digests Anchore does not hold |
 | `inventory_stale` | inventory records older than `inventory_max_age_hours`, or with no `last_seen` |
 
-**Build state.** Built, against a canned instance and the vendor's file only: the settings in the envelope schema (strict; `running_only` required); `tap_plugin/anchore/scope.py`, which decides what counts as running, what is in scope and which images a run reads; the collector's inventory and ECS-container reads and the narrowed image walk; the `anchore_runtime_image` node and `OBSERVES_IMAGE__anchore`; and the settings and counts on the scan run. Also built: the ECS link (`req-anchore-shared-1` to `-4`) and the opt-in ECS creation (`-5` to `-12`), both tested against the real `aws_core` types, which the CI record installs; the test of the race in `-5` shows this plugin's write replacing a provider's container name. Also built: the Kubernetes objects (`req-anchore-inventory-kubernetes`), written into `computing_core` v0.10.4's types when `create.kubernetes` is on. No field here has met a real Anchore.
+**Build state.** Built, against a canned instance and the vendor's file only: the settings in the run configuration schema (strict; every setting but the selectors required); `tap_plugin/anchore/scope.py`, which decides what counts as running, what is in scope and which images a run reads; the collector's inventory and ECS-container reads and the narrowed image walk; the `anchore_runtime_image` node and `OBSERVES_IMAGE__anchore`; and the settings and counts on the scan run. Also built: the ECS link (`req-anchore-shared-1` to `-4`) and the opt-in ECS creation (`-5` to `-12`), both tested against the real `aws_core` types, which the CI record installs; the test of the race in `-5` shows this plugin's write replacing a provider's container name. Also built: the Kubernetes objects (`req-anchore-inventory-kubernetes`), written into `computing_core` v0.10.4's types when `create.kubernetes` is on. No field here has met a real Anchore.
 
 **A consequence to know.** A finding is resolved only when its image is read again and no longer reports it. An image that stops running leaves the scope, is no longer read, and keeps its findings as `current`. The scan run's recorded settings are what tell a reader those findings are no longer being refreshed (open question 1).
 
@@ -443,7 +474,7 @@ From the vendor's file the image record carries `parent_digest` as a string with
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | --- | --- | --- |
-| req-anchore-scope-1 | Running Only Must Be Stated | Proposed | An envelope without `scope.running_only` fails validation and its instance is not read; with it `true` and no selector the collector reads the images of every running record; with it `false` it reads every image on the instance that passes the repository filter. | No default, by the maintainer's ruling. An envelope from before this requirement needs the setting added. |
+| req-anchore-scope-1 | Running Only Must Be Stated | Proposed | Settings without `scope.running_only` fail validation and that configuration is not read; with it `true` and no selector the collector reads the images of every running record; with it `false` it reads every image on the instance that passes the repository filter. | No default, by the maintainer's ruling. |
 | req-anchore-scope-2 | Strict Settings | Proposed | The schema refuses an unknown key, an empty list, an account id that is not 12 digits, an empty string, and an `inventory_max_age_hours` below 1 or above 8760 (one year). | |
 | req-anchore-scope-3 | The Switch | Proposed | With `running_only` true, only running records select images; with it false, every listed image that passes the repository filter is read, and if an account or context selector is also set the run records that those selectors did not narrow the images read. | |
 | req-anchore-scope-4 | Running Means Seen Recently | Proposed | An inventory record selects and creates only when its `last_seen` is within `inventory_max_age_hours` of the run's start; an ECS container takes the `last_seen` of the inventory item with its context and digest; the rest are counted as `inventory_stale`. | Anchore keeps records for up to 120 days. |
@@ -455,9 +486,9 @@ From the vendor's file the image record carries `parent_digest` as a string with
 | req-anchore-scope-10 | Out Of Scope Resolves Nothing | Proposed | A finding whose image is out of scope in a run is left unchanged by that run. | `req-anchore-states-3`. |
 | req-anchore-scope-11 | Not In Anchore Is Counted | Proposed | A selected digest Anchore does not hold is counted in `images_not_in_anchore` and recorded as not read; no finding or verdict is written for it. | |
 | req-anchore-scope-12 | The Observation Is Always Written | Proposed | Every selected inventory item yields an `anchore_runtime_image`, whatever the `create` settings. | |
-| req-anchore-scope-13 | Creation Follows Its Setting | Proposed | Kubernetes objects are written only when `create.kubernetes` is true (the default) and `aws_core` ECS nodes only when `create.ecs` is true (not the default); otherwise the records are counted and nothing of that kind is written. | |
+| req-anchore-scope-13 | Creation Follows Its Setting | Proposed | Kubernetes objects are written only when `create.kubernetes` is true and `aws_core` ECS nodes only when `create.ecs` is true; otherwise the records are counted and nothing of that kind is written. | |
 | req-anchore-scope-14 | The Run Records Its Settings | Proposed | The scan run holds the scope and create settings as configured and the five counts above. | |
-| req-anchore-scope-15 | Workarounds Are Marked | Proposed | The envelope read carries a `WORKAROUND` comment naming `unified-systems-com/tap#907`. | `unified-systems-com/tap#1169`. |
+| req-anchore-scope-15 | Workarounds Are Marked | Retired | The envelope read carried a `WORKAROUND` comment naming `unified-systems-com/tap#907`. | Retired with tap 0.6.0: the settings moved to the run configuration and the workaround is gone. |
 | req-anchore-scope-16 | A Running Index Digest Matches By Parent | Implemented | An inventory record whose digest equals a listed image's `parent_digest` is selected and read under that image's `image_digest`, and is not reported as not in Anchore. The runtime image keeps the running digest and records the analyzed digests in `analyzed_digests`; several images under one index are all read and all recorded; a direct `image_digest` match takes precedence. | `test_collector_parent_digest.py` |
 
 #### Open questions

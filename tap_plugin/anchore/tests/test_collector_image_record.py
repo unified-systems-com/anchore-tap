@@ -14,6 +14,7 @@ from tap_plugin.anchore.models.runtime_image import AnchoreRuntimeImage
 from tap_plugin.anchore.tests.test_collector_run import DIGEST, KEY, OTHER, Instance, findings, no_sockets, run_against, secrets, vuln  # noqa: F401 — fixtures
 from tap_plugin.anchore.tests.test_collector_scope import configure, item
 from tap_plugin.anchore.tests.conftest import host_of
+from tap_plugin.anchore.tests import runconfig
 
 IMAGE = {
     "image_digest": DIGEST,
@@ -88,22 +89,21 @@ class TestTheHostsName:
         assert (host().name, host().os) == ("", "")
 
 
-    def test_two_scanners_that_each_know_one_field_give_the_host_both(self, tmp_path, monkeypatch):
+    def test_two_configurations_that_each_know_one_field_give_the_host_both(self, tmp_path, monkeypatch):
         """Whichever is read first: the tag comes from one instance and the distribution from the other."""
-        import types
 
-        from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
         from tap_plugin.anchore.tests.fakes import response
         from tap_plugin.anchore.tests.test_anchore_credential import data, write
 
         write(tmp_path, "one", data("basic", base_url="https://one.example:8228/v2"))
         write(tmp_path, "two", data("basic", base_url="https://two.example:8228/v2"))
-        monkeypatch.setattr(collector_module, "secrets_root", types.SimpleNamespace(resolve=lambda: tmp_path))
+        runconfig.serve(monkeypatch, tmp_path)
         tagged = {"image_digest": DIGEST, "analysis_status": "analyzed", "image_detail": IMAGE["image_detail"]}
         with_distro = {"image_digest": DIGEST, "analysis_status": "analyzed", "image_content": IMAGE["image_content"]}
         server = Instance()
         server.transport.routes["/images"] = lambda r: response(200, {"items": [tagged if "one.example" in str(r.url) else with_distro]})
-        run_against(monkeypatch, server)
+        run_against(monkeypatch, server, runconfig.config("one"))
+        run_against(monkeypatch, server, runconfig.config("two"))
         assert (host().name, host().os) == ("registry.example/app:1.4", "debian 12")
         assert Host.objects.filter(stable_id=DIGEST).count() == 1 and AnchoreImage.objects.count() == 2
 

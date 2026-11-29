@@ -11,11 +11,11 @@ import pytest
 import requests
 
 from tap_plugin.anchore import client as cl
-from tap_plugin.anchore import credential as cred
 from tap_plugin.anchore.collectors.anchore_collector.manifest import ManifestError, load_manifest, shipped_manifest
 from tap_plugin.anchore.collectors.anchore_collector.probe import NOT_READ, READ, ProbeError, run_probe
 from tap_plugin.anchore.tests.fakes import FakeTransport, response
 from tap_plugin.anchore.tests.test_anchore_credential import SECRET, envelope
+from tap_plugin.anchore.tests import runconfig
 
 ACCOUNT = "acct"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -46,14 +46,14 @@ def routes(**over):
 
 def probe(table=None, default=None):
     transport = FakeTransport(table if table is not None else routes(), default)
-    credential = cred.credential_from_envelope(envelope())
+    credential = runconfig.from_envelope(envelope())
     client = cl.ReadOnlyClient(credential, transport=transport, sleep=lambda s: None)
     return run_probe(client, ACCOUNT, qualified=credential.qualified), transport
 
 
 def refusal(table=None, default=None):
     transport = FakeTransport(table if table is not None else routes(), default)
-    credential = cred.credential_from_envelope(envelope())
+    credential = runconfig.from_envelope(envelope())
     client = cl.ReadOnlyClient(credential, transport=transport, sleep=lambda s: None)
     with pytest.raises(ProbeError) as raised:
         run_probe(client, ACCOUNT, qualified=credential.qualified)
@@ -109,7 +109,7 @@ class TestTheGateDoesNotDependOnTheListItIsGiven:
 
     def _client(self):
         transport = FakeTransport(routes())
-        credential = cred.credential_from_envelope(envelope())
+        credential = runconfig.from_envelope(envelope())
         return cl.ReadOnlyClient(credential, transport=transport, sleep=lambda s: None), transport
 
     def _sources(self, *ids):
@@ -150,7 +150,7 @@ class TestTheGateDoesNotDependOnTheListItIsGiven:
 
     def test_a_mismatch_with_the_account_listed_last_still_stops_before_the_others(self):
         transport = FakeTransport(routes(**{"/account": response(200, {"name": "someone-else"})}))
-        client = cl.ReadOnlyClient(cred.credential_from_envelope(envelope()), transport=transport, sleep=lambda s: None)
+        client = cl.ReadOnlyClient(runconfig.from_envelope(envelope()), transport=transport, sleep=lambda s: None)
         with pytest.raises(ProbeError):
             run_probe(client, ACCOUNT, self._sources("status", "system", "feeds", "account"))
         assert len(transport.calls) == 1
