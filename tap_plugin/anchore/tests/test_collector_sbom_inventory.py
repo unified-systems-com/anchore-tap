@@ -78,9 +78,9 @@ class TestParsed:
         run_against(monkeypatch, server)
         before = (Package.objects.count(), edge_count("INSTALLS_PACKAGE__computing_core"), SbomDocument.objects.count())
         server.vulns[DIGEST] = [*server.vulns[DIGEST], vuln("CVE-2024-0003", package="liby-2.1", path="/usr/lib/liby.so", purl="pkg:deb/debian/liby@2.1")]
-        collector = run_against(monkeypatch, server)
+        ctx = run_against(monkeypatch, server)
         assert (Package.objects.count(), edge_count("INSTALLS_PACKAGE__computing_core"), SbomDocument.objects.count()) == before
-        (parsed,) = [m for m in collector.results["info"] if m["message_code"] == "SBOMS_PARSED"]
+        (parsed,) = [m for m in ctx.report.entries("info") if m["message_code"] == "SBOMS_PARSED"]
         assert (parsed["message_data"]["parsed"], parsed["message_data"]["staged"]) == (1, 0)
         assert edge_count("FOUND_IN_PACKAGE__anchore") == 2
 
@@ -130,10 +130,10 @@ class TestAnotherCollectorsDocument:
 
     def test_a_document_the_grid_holds_as_refused_is_not_parsed(self, secrets, monkeypatch):
         assert create_node("computing_core__sbom_document", {**ON_GRID, "verified": False, "verification_note": "signer-identity"}).success
-        collector = run_against(monkeypatch, instance())
+        ctx = run_against(monkeypatch, instance())
         assert document().verified is False and Package.objects.count() == 0
         assert "refused" in not_read()[f"sbom-inventory:{DIGEST}"]
-        assert not [m for m in collector.results["info"] if m["message_code"] == "SBOMS_PARSED"]
+        assert not [m for m in ctx.report.entries("info") if m["message_code"] == "SBOMS_PARSED"]
 
     def test_a_document_this_plugin_recorded_before_it_could_parse_is_parsed_now(self, secrets, monkeypatch):
         """The upgrade path: a row from an earlier release, recorded with the unsigned note."""

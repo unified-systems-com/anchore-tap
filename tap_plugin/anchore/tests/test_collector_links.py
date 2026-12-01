@@ -55,10 +55,10 @@ class TestImageHost:
         instance.transport.routes[f"/images/{odd}/vuln/all"] = lambda r: response(200, {"vulnerabilities": [vuln()]})
         for fmt in ("native-json", "spdx-json", "cyclonedx-json"):
             instance.transport.routes[f"/images/{odd}/sboms/{fmt}"] = lambda r: response(200, {"x": 1})
-        collector = run_against(monkeypatch, instance)
+        ctx = run_against(monkeypatch, instance)
         assert AnchoreFinding.objects.count() == 1 and Host.objects.count() == 0
         assert not edges("FOUND_ON_IMAGE__anchore") and not edges("DESCRIBES_HOST__computing_core")
-        assert any(w["message_code"] == "IMAGES_NOT_LINKED" for w in collector.results["warn"])
+        assert any(w["message_code"] == "IMAGES_NOT_LINKED" for w in ctx.report.entries("warn"))
 
     def test_a_second_run_adds_no_host_and_no_duplicate_edge(self, secrets, monkeypatch):
         instance = Instance()
@@ -117,11 +117,11 @@ class TestSbomDocuments:
     def test_a_format_the_instance_does_not_serve_is_listed_not_read_and_the_image_is_still_read(self, secrets, monkeypatch):
         instance = Instance()
         instance.transport.routes[f"/images/{DIGEST}/sboms/spdx-json"] = lambda r: response(404, {"detail": "no"})
-        collector = run_against(monkeypatch, instance)
+        ctx = run_against(monkeypatch, instance)
         assert AnchoreFinding.objects.count() == 2 and {d.format for d in SbomDocument.objects.all()} == {"anchore-native", "cyclonedx"}
         run = AnchoreScanRun.objects.get()
         assert [n["scope"] for n in run.scopes_not_read] == [f"sbom:spdx:{DIGEST}"] and run.scopes_not_read[0]["reason"] == "HTTP 404"
-        assert any(w["message_code"] == "SBOM_NOT_READ" for w in collector.results["warn"])
+        assert any(w["message_code"] == "SBOM_NOT_READ" for w in ctx.report.entries("warn"))
 
     def test_a_body_that_is_not_json_is_not_recorded(self, secrets, monkeypatch):
         instance = Instance()
@@ -147,8 +147,8 @@ class TestSharedNodesAreNeverStagedTwiceOrRewritten:
         write(tmp_path, "two", data("basic", base_url="https://other.example:8228/v2"))
         runconfig.serve(monkeypatch, tmp_path)
         for key in ("one", "two"):
-            collector = run_against(monkeypatch, Instance(), runconfig.config(key))
-            assert collector.results["error"] == []
+            ctx = run_against(monkeypatch, Instance(), runconfig.config(key))
+            assert ctx.report.entries("error") == []
         assert Host.objects.count() == 1 and SbomDocument.objects.count() == 3
         assert AnchoreFinding.objects.count() == 4 and len(edges("FOUND_ON_IMAGE__anchore")) == 4
         assert len(edges("DESCRIBES_HOST__computing_core")) == 3
