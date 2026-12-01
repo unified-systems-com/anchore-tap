@@ -183,10 +183,10 @@ class TestNotRead:
         assert "1-minute limit" in not_read()[f"policy:{DIGEST}:{OTHER_TAG}"]
 
     def test_an_image_with_no_tag_has_no_evaluation_and_is_not_called_unread(self, secrets, monkeypatch):
-        collector = run_against(monkeypatch, Instance())
+        ctx = run_against(monkeypatch, Instance())
         assert AnchorePolicyEvaluation.objects.count() == 0
         assert not any(scope.startswith("policy:") for scope in not_read())
-        (told,) = [m for m in collector.results["info"] if m["message_code"] == "POLICY_EVALUATIONS"]
+        (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "POLICY_EVALUATIONS"]
         assert told["message_data"] == {"evaluations": 0, "failing": 0, "untagged_images": 1, "superseded": 0}
 
     def test_an_instance_that_refuses_the_base_parameter_is_asked_again_without_it(self, secrets, monkeypatch):

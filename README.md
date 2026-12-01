@@ -147,8 +147,10 @@ lists, create a configuration (above), and fire the collector with it as the sch
     with acting_as(get_builtin_actor(SCHEDULER)):
         job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="dev-test")
 
-then read the job's `status`, `summary` and `results`. With no envelope loaded the job fails as not configured,
-which is the intended refusal.
+then read the job's `status`, `conclusion` and `report`. The report has one scope, `account:<account>`.
+`complete` means every read the run attempted returned. `partial` means some reads did not, and the scope's
+reason and message name which. `failed` means the scanner was skipped and nothing was written. With no envelope
+loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), which is the intended refusal.
 
 ## Standing it up
 

@@ -53,6 +53,7 @@ Six consequences shape v0:
 | --- | --- | --- | --- |
 | req-anchore-connection | [Connection And Credential](#connection-and-credential) | Proposed | One operator-owned secret envelope per Anchore instance holds the credential and what reaching the instance needs; never fields on a node |
 | req-anchore-run-configuration | [Run Configuration](#run-configuration) | In Development | Each run reads one run configuration: its settings name the account and what to read, its secret_ref the envelope; every setting is required |
+| req-anchore-run-report | [Run Report](#run-report) | In Development | The run reports through the context core hands it: one `account` scope, finished complete, partial (a read it attempted did not return) or failed |
 | req-anchore-client | [The Read-Only Client](#the-read-only-client) | Proposed | A thin `requests` client, GET only, cursor paging, timeouts, backoff, TLS verification on |
 | req-anchore-limits | [Operator Limits](#operator-limits) | In Development | The response size cap, the batch size and a run time limit, set per run configuration |
 | req-anchore-observe | [The Trial Observation Command](#the-trial-observation-command) | Proposed | A read-only command that records what an instance returns, in a fixed order, locally, so shapes are observed before they are parsed |
@@ -156,6 +157,40 @@ At run start the collector resolves the envelope and validates it and the settin
 | req-anchore-run-configuration-4 | The Account Is Confirmed With Core | Implemented | After `GET /account` names the configured account, the run calls `confirm_account` with it before any batch; core's refusal ends the run with nothing written. | `tests/test_collector_run.py` |
 | req-anchore-run-configuration-5 | The Run Records Its Configuration | Implemented | The scan run's `settings` carry the configuration's entity id and version beside the settings as applied. | `tests/test_collector_run.py` |
 | req-anchore-run-configuration-6 | Self-Test Reads The Configuration | Implemented | `self_test(config)` passes when the envelope resolves and the envelope and settings validate, and reports `NOT_CONFIGURED` otherwise; it makes no request. | `tests/test_collector_run.py` |
+
+### Run Report
+----
+RID: `req-anchore-run-report`
+
+Status: `In Development`
+
+The collector reports a run only through the context core hands to `run(self, ctx)` (`req-tap-cares-run-report`, tap's run-report release): its diagnostics, summary and counts go on `ctx.report`, its data through `ctx.submit_grift`, and the account through `ctx.confirm_account`. It keeps nothing on the instance for core to read.
+
+#### Implementation
+
+**One scope.** One configuration is one instance and account, so a run declares one scope, kind `account` (TAP's convention), keyed by the configured account, as soon as the configuration resolves. A configuration that does not resolve raises before any scope is declared, and core closes that run `failed` / `error` with `scopes_declared = undeclared`.
+
+**How the scope ends.**
+
+- `complete`: every read the run attempted returned.
+- `partial`: the run wrote what it read, but a read it attempted did not return. The shortfall codes are `IMAGE_NOT_READ`, `RUN_TIME_LIMIT_REACHED`, `SBOM_NOT_READ`, `INVENTORY_NOT_READ` and `ECS_CONTAINERS_NOT_READ`. The first code to occur, lower-cased, is the scope's reason, and the scope's message lists each code. Each is also still a warning.
+- `failed` / `scanner_skipped`: the probe or self-test stopped the scanner and nothing was written. The run also raises, so core concludes `failed` / `error`.
+
+Other warnings are about the data, not the read (a repeated or unidentified image-list entry, a value the model cannot hold, a stale feed, plain http), so they leave the scope `complete` (`req-tap-cares-run-conclusion-6`). An image Anchore has not finished analyzing, or one outside the configured scope, was not asked for, so it is not a shortfall either. The scan run's `scopes_read` and `scopes_not_read` keep the per-image record, as before.
+
+**Counts.** The report's component counts are `findings`, `resolved`, `images_read`, `images_not_read`, `sboms`, `runtime_images` and `ecs_links`, the same figures as the summary line.
+
+The plugin registers no report extension.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | --- | --- | --- |
+| req-anchore-run-report-1 | One Account Scope | Implemented | A run whose configuration resolves declares exactly one scope, `account:<configured account>`; a full read seals `complete` / `complete` with that scope `complete`. | `tests/test_collector_run.py::TestRunReport` |
+| req-anchore-run-report-2 | A Lost Read Is Partial | Implemented | A run in which an attempted image read failed seals `complete` / `partial` / `scope_partial`, with the scope `partial` / `image_not_read`; a run whose only warnings are about the data seals `complete`. | `tests/test_collector_run.py::TestRunReport` |
+| req-anchore-run-report-3 | A Skipped Scanner Fails | Implemented | A run whose scanner is skipped records the scope `failed` / `scanner_skipped`, sets the summary, and raises, so it seals `failed` / `error`. | `tests/test_collector_run.py::TestRunReport` |
+| req-anchore-run-report-4 | Undeclared Only When Unconfigured | Implemented | A configuration that cannot be used raises before declaring a scope, and the run seals `failed` / `error` with `scopes_declared = undeclared` and a `NOT_CONFIGURED` error. | `tests/test_collector_run.py::TestRunReport` |
+| req-anchore-run-report-5 | Nothing Read Off The Instance | Implemented | The collector calls no `record_*`, sets no `summary` or `results`, and calls `submit_grift` and `confirm_account` only on the context. | `tests/test_grift_header.py`, `tests/test_collector_run.py` |
 
 ### The Read-Only Client
 ----
