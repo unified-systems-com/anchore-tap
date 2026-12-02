@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.2.0" # x-release-please-version
-requires_tap = ">=0.6.1"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and aws_core v0.10.0 requires 0.6.1
+requires_tap = ">=0.6.4"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
 slug = "anchore"
 name = "TAP Anchore"
 description = "Anchore Enterprise vulnerability findings, SBOMs, VEX statements and inventory, read from its REST API and held on the grid as Anchore returns them."
