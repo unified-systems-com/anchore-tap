@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* settings holding limits.max_run_minutes are refused. Rewrite "max_run_minutes": null as "run_time": {"kind": "unlimited"} and "max_run_minutes": N as "run_time": {"kind": "minutes", "minutes": N}. The limit's values and behaviour are unchanged.
+* report each run through core's run report (tap v0.6.4) ([#96](https://github.com/unified-systems-com/anchore-tap/issues/96))
+
+### Features
+
+* report each run through core's run report (tap v0.6.4) ([#96](https://github.com/unified-systems-com/anchore-tap/issues/96)) ([b613269](https://github.com/unified-systems-com/anchore-tap/commit/b6132691f9b773bae69e64162448f12d1efa9af1))
+* the run time limit is an explicit choice core's typed form can draw ([#97](https://github.com/unified-systems-com/anchore-tap/issues/97)) ([de1be0f](https://github.com/unified-systems-com/anchore-tap/commit/de1be0f3ac53023933a28dd285e9c9c73e26b7b6))
+
 ## [0.2.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.1.11...v0.2.0) (2026-11-29)
 
 
