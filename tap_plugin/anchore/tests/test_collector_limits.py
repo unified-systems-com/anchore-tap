@@ -74,19 +74,29 @@ class TestDrawnByCore:
             elif isinstance(node, Group):
                 yield from TestDrawnByCore.choices(node.nodes)
 
-    def test_the_form_draws_the_settings_and_carries_both_kinds_of_time_limit(self):
+    @pytest.mark.parametrize("run_time", [{"kind": "unlimited"}, {"kind": "minutes", "minutes": 90}])
+    def test_the_form_draws_the_settings_and_a_save_returns_them_unchanged(self, run_time):
+        """Core's own form round trip: the typed form is drawn (no raw-JSON fallback), filled from a
+        configuration's settings as an edit opens it, submitted, and its cleaned settings compared."""
         import copy
         import json
+        from types import SimpleNamespace
 
-        from tap_cares.config_form import plan, uncovered
+        from tap_cares.config_form import form_class_for, initial_for
+        from tap_cares.run_configuration import check_declaration
+        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 
-        nodes = plan(cred.settings_schema())  # raises NotDrawable naming any field it cannot draw
-        (choice,) = self.choices(nodes)
+        form_class = form_class_for("anchore:anchore", check_declaration(AnchoreCollector))
+        assert form_class.settings_plan is not None and form_class.fallback_reason == ""
+        (choice,) = self.choices(form_class.settings_plan)
         assert (choice.path, choice.discriminator, [o.const for o in choice.options]) == (("limits", "run_time"), "kind", ["unlimited", "minutes"])
-        example = json.loads((cred.SETTINGS_SCHEMA_PATH.parent / "examples" / "anchore.settings.example.json").read_text(encoding="utf-8"))
-        limited = copy.deepcopy(example)
-        limited["limits"]["run_time"] = {"kind": "minutes", "minutes": 90}
-        assert uncovered(nodes, example) == [] and uncovered(nodes, limited) == []
+        settings = json.loads((cred.SETTINGS_SCHEMA_PATH.parent / "examples" / "anchore.settings.example.json").read_text(encoding="utf-8"))
+        settings["limits"]["run_time"] = copy.deepcopy(run_time)
+        config = SimpleNamespace(name="demo", description="", secret_ref="anchore:demo", max_concurrent_runs=None)
+        initial = initial_for(form_class, config, settings)
+        form = form_class(data={k: v for k, v in initial.items() if v is not None})
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["settings"] == settings
 
 
 class TestResponseCap:
