@@ -26,7 +26,7 @@ ENVELOPE_FIELDS = ("base_url", "scheme", "ca_bundle", "username", "password", "k
 #: What a test means by leaving a setting out: the values the plugin used before run configurations.
 OMITTED = {
     "inventory_max_age_hours": 24,
-    "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "max_run_minutes": None},
+    "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}},
     "create": {"kubernetes": True, "ecs": False},
     "annotation_excluded_keys": [],
 }

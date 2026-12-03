@@ -87,20 +87,49 @@
           "minimum": 100,
           "maximum": 200000
         },
-        "max_run_minutes": {
-          "description": "How long a run may keep starting new reads, in minutes, counted from its first request. Once passed, the read in flight finishes, every image not yet read is recorded as not read with its findings left as they were, and what was read is written. Null states no limit. 1 to 10080 (one week).",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 1,
-          "maximum": 10080
+        "run_time": {
+          "description": "How long a run may keep starting new reads, stated as a choice so no limit is ever taken from an absence or a null (req-anchore-limits). {\"kind\": \"unlimited\"} states that a run has no time limit. {\"kind\": \"minutes\", \"minutes\": N} limits it to N minutes, 1 to 10080 (one week), counted from its first request; once passed, the read in flight finishes, every image not yet read is recorded as not read with its findings left as they were, and what was read is written.",
+          "oneOf": [
+            {
+              "title": "No time limit",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "unlimited"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            {
+              "title": "A limit in minutes",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "minutes"
+                },
+                "minutes": {
+                  "description": "Minutes a run may keep starting new reads, 1 to 10080.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10080
+                }
+              },
+              "required": [
+                "kind",
+                "minutes"
+              ]
+            }
+          ]
         }
       },
       "required": [
         "max_response_mib",
         "max_batch_rows",
-        "max_run_minutes"
+        "run_time"
       ]
     },
     "create": {

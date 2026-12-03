@@ -201,7 +201,7 @@ class _Scanner:
     platform_of: set[tuple[str, str]] = field(default_factory=set)
     #: Images whose vulnerabilities response named a base image, and images read without the base parameter.
     images_with_base: int = 0
-    #: Images not read because the run reached limits.max_run_minutes.
+    #: Images not read because the run reached its limits.run_time minutes.
     images_out_of_time: int = 0
     #: Ancestors left unwritten because none of their tags is inside repository_prefixes.
     ancestors_out_of_scope: int = 0
@@ -535,7 +535,7 @@ class AnchoreCollector(CollectorBase):
             self._image_record(credential, image, digest, f"{tag}:i{index}", out, shared)
             if deadline is not None and _monotonic() >= deadline:
                 # Out of time: not read is never clean, so each image left is named and nothing of it is resolved.
-                not_read.append({"scope": scope, "reason": f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.max_run_minutes)"})
+                not_read.append({"scope": scope, "reason": f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"})
                 out.images_not_read += 1
                 out.images_out_of_time += 1
                 continue
@@ -606,7 +606,7 @@ class AnchoreCollector(CollectorBase):
         # The two steps below make further reads; past the limit they are not started (req-anchore-limits-4).
         out_of_time = deadline is not None and _monotonic() >= deadline
         if out_of_time:
-            why = f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.max_run_minutes)"
+            why = f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"
             if settings.create_ecs:
                 not_read.append({"scope": "create:ecs", "reason": why})
             if settings.create_kubernetes:
@@ -1015,7 +1015,7 @@ class AnchoreCollector(CollectorBase):
             scope = f"policy:{digest}:{image_tag}"
             if deadline is not None and _monotonic() >= deadline:
                 # An image can carry many tags; the run's limit holds between them as it does between images.
-                not_read.append({"scope": scope, "reason": f"not read: the run reached its {credential.settings.max_run_minutes}-minute limit (limits.max_run_minutes)"})
+                not_read.append({"scope": scope, "reason": f"not read: the run reached its {credential.settings.max_run_minutes}-minute limit (limits.run_time)"})
                 continue
             body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest), params={"tag": image_tag, "base_digest": "auto"})
             if failure is not None and failure.refused:

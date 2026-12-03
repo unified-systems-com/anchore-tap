@@ -41,7 +41,8 @@ class Settings:
     create_ecs: bool = False
     #: The largest response body read, in bytes (req-anchore-limits-1).
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_MIB * MIB
-    #: Minutes a run may keep starting reads; None is no limit (req-anchore-limits-3).
+    #: Minutes a run may keep starting reads, from ``limits.run_time``; None is the stated
+    #: ``{"kind": "unlimited"}``, never an absence (req-anchore-limits-3, -5).
     max_run_minutes: int | None = None
     #: The most rows (nodes and edges) one batch of a run holds (req-anchore-limits-7).
     max_batch_rows: int = DEFAULT_MAX_BATCH_ROWS
@@ -56,7 +57,7 @@ class Settings:
         scope, create, limits = data["scope"], data["create"], data["limits"]
         return cls(
             max_response_bytes=limits["max_response_mib"] * MIB,
-            max_run_minutes=limits["max_run_minutes"],
+            max_run_minutes=run_minutes(limits["run_time"]),
             max_batch_rows=limits["max_batch_rows"],
             running_only=scope["running_only"],
             aws_account_ids=tuple(scope.get("aws_account_ids", ())),
@@ -82,8 +83,22 @@ class Settings:
             },
             "inventory_max_age_hours": self.inventory_max_age_hours,
             "create": {"kubernetes": self.create_kubernetes, "ecs": self.create_ecs},
-            "limits": {"max_response_mib": self.max_response_bytes // MIB, "max_run_minutes": self.max_run_minutes, "max_batch_rows": self.max_batch_rows},
+            "limits": {"max_response_mib": self.max_response_bytes // MIB, "run_time": run_time(self.max_run_minutes), "max_batch_rows": self.max_batch_rows},
         }
+
+
+def run_minutes(choice: Mapping[str, Any]) -> int | None:
+    """The minutes ``limits.run_time`` states, or None for its stated ``unlimited`` (req-anchore-limits-5)."""
+    if choice["kind"] == "unlimited":
+        return None
+    if choice["kind"] == "minutes":
+        return int(choice["minutes"])
+    raise ValueError(f"limits.run_time has an unknown kind: {choice['kind']!r}")
+
+
+def run_time(minutes: int | None) -> dict[str, Any]:
+    """The ``limits.run_time`` choice a minute count (or None, unlimited) is recorded as."""
+    return {"kind": "unlimited"} if minutes is None else {"kind": "minutes", "minutes": minutes}
 
 
 def account_of_arn(arn: Any) -> str | None:

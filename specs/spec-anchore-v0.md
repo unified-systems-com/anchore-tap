@@ -139,7 +139,7 @@ The settings, every one required, so no choice is taken from an absence (ruled 2
 - `account`: the Anchore account, part of every key, sent as `x-anchore-account` on every request.
 - `scope`: which images are read (`req-anchore-scope`); `scope.running_only` is required within it, and the three selectors may be absent, because an empty selector list is refused.
 - `inventory_max_age_hours`: how recent a running record must be (`req-anchore-scope`).
-- `limits`: `max_response_mib`, `max_batch_rows` and `max_run_minutes`, each required; `max_run_minutes` null states that a run has no time limit (`req-anchore-limits`).
+- `limits`: `max_response_mib`, `max_batch_rows` and `run_time`, each required; `run_time` is a choice, `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`, so that no limit is stated rather than taken from a null, and core's typed form can draw it (`req-anchore-limits`).
 - `create`: `kubernetes` and `ecs`, each required (`req-anchore-scope`, `req-anchore-shared`).
 - `annotation_excluded_keys`: annotation keys never stored, beside the keys `computing_core` refuses (`req-anchore-inventory-kubernetes-5`); an empty list excludes nothing more. Settings that still carry `annotation_allowlist` are refused, because read under the new rule they would store every key their author meant to leave out.
 
@@ -229,7 +229,7 @@ Three resource limits the operator sets per run configuration, in the settings' 
 | --- | --- | --- | --- |
 | `limits.max_response_mib` | integer, 1 to 1024 | `64` | The largest response body the client reads, in mebibytes. |
 | `limits.max_batch_rows` | integer, 100 to 200000 | `5000` | The most rows, nodes and edges together, one batch of a run holds. |
-| `limits.max_run_minutes` | integer, 1 to 10080, or null | null: no limit | How long a run may keep starting new reads, counted from its first request. |
+| `limits.run_time` | `{"kind": "unlimited"}`, or `{"kind": "minutes", "minutes": N}` with N 1 to 10080 | `{"kind": "unlimited"}` | How long a run may keep starting new reads, counted from its first request. Until v0.3.0 this was `limits.max_run_minutes`, an integer or null. |
 
 Each is required; none has a default in code.
 
@@ -253,12 +253,13 @@ All three settings are on the scan run's recorded settings.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | --- | --- | --- |
 | req-anchore-limits-1 | The Cap Is The Operator's | Implemented | The client reads a body up to `limits.max_response_mib` and refuses a larger one. | |
-| req-anchore-limits-2 | Strict Limits | Implemented | The schema refuses a missing limit, a value out of range, a non-integer, a null for any limit but `max_run_minutes`, and an unknown key under `limits`. | |
-| req-anchore-limits-3 | No New Image Past The Limit | Implemented | Once `limits.max_run_minutes` has passed since the run's first request, no further image is requested; each is recorded as not read naming the limit, and what was read is written. | |
+| req-anchore-limits-2 | Strict Limits | Implemented | The schema refuses a missing limit, a value out of range, a non-integer, any null, a `run_time` that is not one of its two choices (an unknown `kind`, `minutes` missing, out of range or not an integer, or `minutes` beside `unlimited`), and an unknown key under `limits`, which includes the retired `max_run_minutes`. | |
+| req-anchore-limits-3 | No New Image Past The Limit | Implemented | Once the minutes `limits.run_time` states have passed since the run's first request, no further image is requested; each is recorded as not read naming the limit, and what was read is written. | |
 | req-anchore-limits-4 | Out Of Time Resolves Nothing | Implemented | A finding of an image the limit left unread stays in its prior state, and the inventory steps that read further are recorded as not read, not skipped silently. | |
-| req-anchore-limits-5 | No Time Limit When Stated | Implemented | With `limits.max_run_minutes` null, elapsed time is never a reason an image is not read. | |
+| req-anchore-limits-5 | No Time Limit When Stated | Implemented | With `limits.run_time` `{"kind": "unlimited"}`, elapsed time is never a reason an image is not read. | |
 | req-anchore-limits-6 | Limits Are Recorded | Implemented | The scan run's settings carry both limits as they applied. | |
 | req-anchore-limits-7 | A Large Run Is Several Batches | Implemented | A run with more rows than `limits.max_batch_rows` is written as several batches in one document: the nodes in batches of that size, then the edges, each edge end that named a node by batch reference rewritten to name it by natural key. A run that fits is one batch, unchanged. If any such node's key cannot be stated the run is written as one batch and a warning says why. | `tests/test_batching.py`. A batch is applied whole or not at all, so a split run is no longer all-or-nothing: a failure leaves the earlier batches written. |
+| req-anchore-limits-8 | Drawn By Core's Form | Implemented | Core's typed run-configuration form (`tap_cares.config_form.plan`) draws every setting, with `limits.run_time` as a choice of its two kinds, and carries a configuration of either kind through a save. | `tests/test_collector_limits.py::TestDrawnByCore` |
 
 ### The Trial Observation Command
 ----
@@ -774,7 +775,7 @@ Everything Anchore-shaped below is from the vendor's OpenAPI file (2.20.0) and n
 - **A replaced verdict is marked.** Each evaluation has a `state`, `current` or `superseded`. When a run has read an image's record and its tags, a verdict it holds as current is marked `superseded` in two cases: the image record no longer lists that tag, or the tag was read and answered under another policy. It is kept whole, with only the state changed, so a stale pass cannot be read as the current one. A tag whose read failed supersedes nothing: not read is not evidence.
 - **What is not built.** The evaluation's findings are not separate nodes; they are in `record`. With `history` Anchore returns earlier evaluations; they are not read.
 
-Unobserved: whether this read makes Anchore compute an evaluation it has not cached, and how long that takes; `limits.max_run_minutes` bounds the run either way.
+Unobserved: whether this read makes Anchore compute an evaluation it has not cached, and how long that takes; `limits.run_time` bounds the run either way.
 
 #### Acceptance Criteria
 

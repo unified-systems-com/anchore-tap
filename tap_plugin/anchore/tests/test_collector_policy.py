@@ -172,7 +172,7 @@ class TestNotRead:
         from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
         from tap_plugin.anchore.tests.test_collector_scope import configure
 
-        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_run_minutes": 1})
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}})
         # The clock is read for the deadline, once for the image, then once per tag: 25 s, 50 s, 75 s.
         ticks = itertools.count(0, 25)
         monkeypatch.setattr(collector_module, "_monotonic", lambda: float(next(ticks)))
