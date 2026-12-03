@@ -27,7 +27,13 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 
 ## Upgrading to tap 0.6
 
-This release runs on tap 0.6.1 (`requires_tap >=0.6.1`) and is breaking in three ways:
+From v0.3.0 the plugin runs on tap 0.6.4 (`requires_tap >=0.6.4`). It reports each run through core's run report
+(below, "Running the collector"), so a run's outcome is read from the job's `status`, `conclusion` and `report`
+instead of the collector's own diagnostic lists. Nothing changes in the envelope or the settings, and there is
+no migration. It also fixes v0.2.0's settings schema, which lacked the `$id` core requires, so core refused to
+create any configuration of `anchore:anchore`; upgrade before creating one.
+
+v0.2.0 moved to tap 0.6.1 and is breaking in three ways:
 
 - **Run configurations.** The envelope now holds only `base_url`, `scheme`, `ca_bundle` and the credential
   fields. `account`, `scope`, `inventory_max_age_hours`, `limits`, `create` and `annotation_excluded_keys` move
@@ -147,8 +153,12 @@ lists, create a configuration (above), and fire the collector with it as the sch
     with acting_as(get_builtin_actor(SCHEDULER)):
         job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="dev-test")
 
-then read the job's `status`, `summary` and `results`. With no envelope loaded the job fails as not configured,
-which is the intended refusal.
+then read the job's `status`, `conclusion` and `report`. The report has one scope, `account:<account>`.
+`complete` means every read the run attempted returned. `partial` means some reads did not (an image, an SBOM,
+the inventory, a Kubernetes or ECS list, a policy evaluation, a VEX or ancestor list, or the run-time limit), and
+the scope's reason and message name which; core then marks the run's lifecycle batch failed, while what was read
+stays written. `failed` means the scanner was skipped, or core refused the account, and nothing was written. With no envelope
+loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), which is the intended refusal.
 
 ## Standing it up
 

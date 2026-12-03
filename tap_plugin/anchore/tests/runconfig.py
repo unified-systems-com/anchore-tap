@@ -75,6 +75,11 @@ def serve(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setitem(_served, "root", root)
 
 
+def envelope(key: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """(kind, envelope data, settings) of the served envelope ``key``."""
+    return _load(_served["root"], key)
+
+
 def config(key: str | None = None, *, settings: dict[str, Any] | None = None, secret_ref: str | None = None) -> CollectorConfig:
     """The CollectorConfig a run of the served envelope ``key`` receives (the only one, when not named)."""
     root = _served["root"]

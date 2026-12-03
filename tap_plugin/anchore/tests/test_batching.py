@@ -111,8 +111,8 @@ class TestARun:
         server = Instance(vulns=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")])
         components = [{"type": "library", "name": f"lib{i}", "version": "1.0", "purl": f"pkg:deb/debian/lib{i}@1.0"} for i in range(120)]
         server.sboms[(DIGEST, "cyclonedx-json")] = {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79", "version": 1, "metadata": {"timestamp": "2026-11-03T10:00:00Z"}, "components": components}
-        collector = run_against(monkeypatch, server)
-        (told,) = [m for m in collector.results["info"] if m["message_code"] == "BATCHES"]
+        ctx = run_against(monkeypatch, server)
+        (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "BATCHES"]
         assert told["message_data"]["batches"] >= 3 and told["message_data"]["max_rows"] == 100
         # Everything is there, and the edges that crossed batches found their ends.
         assert Package.objects.count() == 120

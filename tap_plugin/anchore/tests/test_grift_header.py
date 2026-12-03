@@ -2,20 +2,20 @@
 
 import pytest
 
-from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
+from tap_cares.run_context import CollectionContext
 from tap_plugin.anchore.tests.test_collector_run import Instance, no_sockets, run_against, secrets  # noqa: F401 — fixtures
 
 
 @pytest.mark.django_db
 def test_a_run_submits_a_format_one_document_with_core_s_header(secrets, monkeypatch):  # noqa: F811
     sent = []
-    original = AnchoreCollector.submit_grift
+    original = CollectionContext.submit_grift
 
     def spy(self, document, *args, **kwargs):
         sent.append(document)
         return original(self, document, *args, **kwargs)
 
-    monkeypatch.setattr(AnchoreCollector, "submit_grift", spy)
+    monkeypatch.setattr(CollectionContext, "submit_grift", spy)
     run_against(monkeypatch, Instance())
     assert sent
     for document in sent:

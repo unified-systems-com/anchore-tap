@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://unified-systems-com.github.io/anchore-tap/schemas/anchore_run_configuration.schema.json",
   "title": "anchore collector run configuration settings",
   "description": "The settings of one run configuration of the Anchore collector (req-anchore-run-configuration, req-tap-cares-runconfig-schema). One configuration is one Anchore instance and account: its secret_ref names the anchore_api_credential envelope that reaches the instance, and these settings say which account to read and what to read. Every setting is required, so no choice is taken from an absence. Strict: no other key is accepted.",
   "type": "object",

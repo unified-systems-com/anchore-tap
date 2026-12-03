@@ -14,6 +14,8 @@ import tap_plugin.computing_core.models as computing  # noqa: F401 — trigger m
 from django.db.models import Count
 
 from tap_cares.registry import get_collector
+from tap_cares.run_context import CollectionContext
+from tap_cares.run_report import seal
 from tap_grid.models import Edge
 from tap_plugin.anchore.client import ReadOnlyClient
 from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
@@ -154,11 +156,12 @@ def secrets(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run_against(monkeypatch, instance: Instance, config=None) -> AnchoreCollector:
+def run_against(monkeypatch, instance: Instance, config=None) -> CollectionContext:
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
-    collector = AnchoreCollector(config if config is not None else runconfig.config())
-    collector.run()
-    return collector
+    config = config if config is not None else runconfig.config()
+    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+    AnchoreCollector(config).run(ctx)
+    return ctx
 
 
 def findings():
@@ -230,11 +233,11 @@ class TestLaterRuns:
         run_against(monkeypatch, instance)
         instance.failing.add(DIGEST)
         instance.vulns[DIGEST] = []
-        collector = run_against(monkeypatch, instance)
+        ctx = run_against(monkeypatch, instance)
         assert {f.state for f in AnchoreFinding.objects.all()} == {"current"}
         latest = AnchoreScanRun.objects.order_by("-finished_at").first()
         assert [n["scope"] for n in latest.scopes_not_read] == [f"image:{DIGEST}"] and "source:images" in latest.scopes_read and f"image:{DIGEST}" not in latest.scopes_read
-        assert any(w["message_code"] == "IMAGE_NOT_READ" for w in collector.results["warn"])
+        assert any(w["message_code"] == "IMAGE_NOT_READ" for w in ctx.report.entries("warn"))
 
     def test_an_image_that_leaves_the_list_is_not_treated_as_cleared(self, secrets, monkeypatch):
         instance = Instance()
@@ -296,10 +299,10 @@ class TestWhatIsRefused:
     def test_the_configured_account_is_confirmed_with_core_before_any_batch(self, secrets, monkeypatch):
         """req-tap-cares-runconfig-credential-6: GET /account named the account, so the run confirms it."""
         confirmed = []
-        monkeypatch.setattr(AnchoreCollector, "confirm_account", lambda self, identity: confirmed.append(identity))
-        collector = run_against(monkeypatch, Instance())
+        monkeypatch.setattr(CollectionContext, "confirm_account", lambda self, identity: confirmed.append(identity))
+        ctx = run_against(monkeypatch, Instance())
         assert confirmed == ["acct"]
-        assert "ACCOUNT_CONFIRMED" in [i["message_code"] for i in collector.results["info"]]
+        assert "ACCOUNT_CONFIRMED" in [i["message_code"] for i in ctx.report.entries("info")]
 
     def test_the_scan_run_records_the_configuration_its_settings_came_from(self, secrets, monkeypatch):
         """req-anchore-run-configuration-5."""
@@ -315,7 +318,7 @@ class TestWhatIsRefused:
         def refuse(self, identity):
             raise AccountMismatchError("misconfigured: another account")
 
-        monkeypatch.setattr(AnchoreCollector, "confirm_account", refuse)
+        monkeypatch.setattr(CollectionContext, "confirm_account", refuse)
         with pytest.raises(AccountMismatchError):
             run_against(monkeypatch, Instance())
         assert AnchoreScanner.objects.count() == AnchoreFinding.objects.count() == 0
@@ -342,25 +345,25 @@ class TestWhatIsRefused:
         with pytest.raises(AnchoreCollectorError):
             run_against(monkeypatch, Instance(account="not-the-account"), runconfig.config("bad"))
         assert AnchoreScanner.objects.count() == 0
-        collector = run_against(monkeypatch, Instance(), runconfig.config("good"))
+        ctx = run_against(monkeypatch, Instance(), runconfig.config("good"))
         assert AnchoreScanner.objects.get().scanner_key == KEY
-        assert collector.results["error"] == []
+        assert ctx.report.entries("error") == []
 
     def test_a_value_the_model_cannot_hold_is_stored_unobserved_and_listed(self, secrets, monkeypatch):
-        collector = run_against(monkeypatch, Instance(vulns=[vuln(fix="x" * 600)]))
+        ctx = run_against(monkeypatch, Instance(vulns=[vuln(fix="x" * 600)]))
         assert AnchoreFinding.objects.get().fix is None
-        dropped = next(w for w in collector.results["warn"] if w["message_code"] == "FIELDS_DROPPED")
+        dropped = next(w for w in ctx.report.entries("warn") if w["message_code"] == "FIELDS_DROPPED")
         assert dropped["message_data"]["values"] == [{"vulnerability": "CVE-2024-0001", "field": "fix", "reason": "longer than 512 characters", "effect": "stored as unobserved"}]
 
     def test_an_assertion_repeated_in_one_response_is_one_finding(self, secrets, monkeypatch):
-        collector = run_against(monkeypatch, Instance(vulns=[vuln(), vuln()]))
+        ctx = run_against(monkeypatch, Instance(vulns=[vuln(), vuln()]))
         assert AnchoreFinding.objects.count() == 1
-        assert any(w["message_data"].get("duplicates") == 1 for w in collector.results["warn"] if w["message_code"] == "ENTRIES_NOT_STORED")
+        assert any(w["message_data"].get("duplicates") == 1 for w in ctx.report.entries("warn") if w["message_code"] == "ENTRIES_NOT_STORED")
 
     def test_an_entry_without_an_identifier_is_counted_not_stored(self, secrets, monkeypatch):
-        collector = run_against(monkeypatch, Instance(vulns=[{"severity": "High"}, vuln()]))
+        ctx = run_against(monkeypatch, Instance(vulns=[{"severity": "High"}, vuln()]))
         assert AnchoreFinding.objects.count() == 1
-        assert any(w["message_data"].get("skipped") == 1 for w in collector.results["warn"] if w["message_code"] == "ENTRIES_NOT_STORED")
+        assert any(w["message_data"].get("skipped") == 1 for w in ctx.report.entries("warn") if w["message_code"] == "ENTRIES_NOT_STORED")
 
 
 @pytest.mark.django_db
@@ -384,10 +387,10 @@ class TestIdentityIsNeverGuessed:
 
     def test_a_digest_listed_twice_is_read_once(self, secrets, monkeypatch):
         instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": DIGEST, "analysis_status": "analyzed"}])
-        collector = run_against(monkeypatch, instance)
+        ctx = run_against(monkeypatch, instance)
         assert AnchoreFinding.objects.count() == 2
         assert sum(c.url.endswith(f"{DIGEST}/vuln/all?base_digest=auto") for c in instance.transport.calls) == 1
-        assert any(w["message_code"] == "IMAGES_REPEATED" for w in collector.results["warn"])
+        assert any(w["message_code"] == "IMAGES_REPEATED" for w in ctx.report.entries("warn"))
 
     def test_a_later_analyzed_entry_for_a_digest_listed_as_analyzing_is_still_read(self, secrets, monkeypatch):
         instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzing"}, {"image_digest": DIGEST, "analysis_status": "analyzed"}])
@@ -410,10 +413,10 @@ class TestIdentityIsNeverGuessed:
 
     def test_image_list_entries_without_a_usable_digest_are_listed_not_skipped_silently(self, secrets, monkeypatch):
         instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"analysis_status": "analyzed"}, {"image_digest": "", "analysis_status": "analyzed"}])
-        collector = run_against(monkeypatch, instance)
+        ctx = run_against(monkeypatch, instance)
         latest = AnchoreScanRun.objects.get()
         assert [n["scope"] for n in latest.scopes_not_read] == ["source:images:entries"] and "2 entry(ies)" in latest.scopes_not_read[0]["reason"]
-        assert any(w["message_code"] == "IMAGES_NOT_READ" for w in collector.results["warn"])
+        assert any(w["message_code"] == "IMAGES_NOT_READ" for w in ctx.report.entries("warn"))
 
 
 @pytest.mark.django_db
@@ -430,12 +433,154 @@ class TestPlainHttp:
         write(tmp_path, "plain", data("basic", base_url="http://anchore.example:8228/v2"))
         runconfig.serve(monkeypatch, tmp_path)
         instance = Instance()
-        collector = run_against(monkeypatch, instance)
+        ctx = run_against(monkeypatch, instance)
         assert AnchoreScanner.objects.get().api_root == "http://anchore.example:8228/v2"
         assert AnchoreFinding.objects.count() == 2
-        assert [w["message_code"] for w in collector.results["warn"]].count("PLAINTEXT_TRANSPORT") == 1
+        assert [w["message_code"] for w in ctx.report.entries("warn")].count("PLAINTEXT_TRANSPORT") == 1
         assert all(c.url.startswith("http://") for c in instance.transport.calls)
 
     def test_an_https_instance_raises_no_such_warning(self, secrets, monkeypatch):
-        collector = run_against(monkeypatch, Instance())
-        assert "PLAINTEXT_TRANSPORT" not in [w["message_code"] for w in collector.results["warn"]]
+        ctx = run_against(monkeypatch, Instance())
+        assert "PLAINTEXT_TRANSPORT" not in [w["message_code"] for w in ctx.report.entries("warn")]
+
+
+def sealed_after(monkeypatch, instance: Instance, config=None):
+    """Run once and seal the report as core's close would; a raise is sealed as raised."""
+    config = config if config is not None else runconfig.config()
+    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+    monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
+    try:
+        AnchoreCollector(config).run(ctx)
+    except Exception:  # noqa: BLE001 — the test reads how core seals a raised run
+        return seal(ctx.report, raised=True)
+    return seal(ctx.report)
+
+
+@pytest.mark.django_db
+class TestRunReport:
+    """req-anchore-run-report: the run reports one account scope through the context core hands it."""
+
+    def test_a_full_read_is_one_complete_account_scope(self, secrets, monkeypatch):
+        done = sealed_after(monkeypatch, Instance())
+        assert done.valid and (done.status, done.conclusion, done.conclusion_reason) == ("complete", "complete", "")
+        assert done.report["scopes_declared"] == "declared"
+        assert [(s["kind"], s["key"], s["status"]) for s in done.report["scopes"]] == [("account", "acct", "complete")]
+        assert done.report["counts"]["component"]["findings"] == 2 and done.report["counts"]["component"]["images_read"] == 1
+        assert done.report["summary"].startswith("anchore:demo: 2 finding(s)")
+
+    def test_an_image_that_was_not_read_makes_the_scope_partial(self, secrets, monkeypatch):
+        instance = Instance()
+        instance.failing.add(DIGEST)
+        done = sealed_after(monkeypatch, instance)
+        assert (done.status, done.conclusion, done.conclusion_reason) == ("complete", "partial", "scope_partial")
+        (scope,) = done.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("partial", "image_not_read") and "IMAGE_NOT_READ" in scope["message"]
+
+    @pytest.mark.parametrize(
+        ("knob", "code"),
+        [("vex", "VEX_NOT_READ"), ("ancestors", "ANCESTORS_NOT_READ")],
+    )
+    def test_any_per_image_read_that_did_not_return_makes_the_scope_partial(self, secrets, monkeypatch, knob, code):
+        """A VEX or ancestor read that failed is a lost read like an image's, not a warning about the data."""
+        instance = Instance()
+        getattr(instance, knob)[DIGEST] = 500
+        done = sealed_after(monkeypatch, instance)
+        assert (done.status, done.conclusion) == ("complete", "partial")
+        (scope,) = done.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("partial", code.lower()) and code in scope["message"]
+
+    def test_an_account_core_refuses_fails_the_scope_and_raises_cores_error(self, secrets, monkeypatch):
+        """The scope is closed failed / account_mismatch, and core's own error is raised again unchanged."""
+        from tap_cares.run_record import AccountMismatchError
+
+        def refuse(self, identity):
+            raise AccountMismatchError("misconfigured: another account")
+
+        monkeypatch.setattr(CollectionContext, "confirm_account", refuse)
+        config = runconfig.config()
+        ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+        instance = Instance()
+        monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
+        with pytest.raises(AccountMismatchError):
+            AnchoreCollector(config).run(ctx)
+        done = seal(ctx.report, raised=True)
+        assert done.valid and (done.status, done.conclusion) == ("failed", "failed")
+        (scope,) = done.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("failed", "account_mismatch")
+
+    def test_warnings_that_lose_no_read_leave_the_scope_complete(self, secrets, monkeypatch):
+        instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": DIGEST, "analysis_status": "analyzed"}])
+        done = sealed_after(monkeypatch, instance)
+        assert "IMAGES_REPEATED" in done.report["counts"]["diagnostics"]["warn"]["by_code"]
+        assert done.conclusion == "complete"
+
+    def test_a_skipped_scanner_fails_its_scope_and_the_run(self, secrets, monkeypatch):
+        done = sealed_after(monkeypatch, Instance(account="someone-else"))
+        assert (done.status, done.conclusion, done.conclusion_reason) == ("failed", "failed", "error")
+        (scope,) = done.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("failed", "scanner_skipped")
+        assert done.report["summary"] == "The scanner could not be read; nothing was written."
+
+    def test_a_configuration_that_cannot_be_used_raises_before_declaring_a_scope(self, tmp_path, monkeypatch):
+        runconfig.serve(monkeypatch, tmp_path)
+        done = sealed_after(monkeypatch, Instance(), runconfig.config("missing", settings=runconfig.split(data())[1]))
+        assert (done.status, done.conclusion_reason) == ("failed", "error") and done.report["scopes_declared"] == "undeclared"
+        assert "NOT_CONFIGURED" in done.report["counts"]["diagnostics"]["error"]["by_code"]
+
+
+def fired_through_core(monkeypatch, instance: Instance):
+    """Fire the registered collector the way the scheduler does: core builds the context, runs, seals and closes.
+
+    The configuration is created through core's service, so its settings schema is checked by core as in
+    production, and the envelope is registered with core, which resolves and validates it at run start
+    (req-tap-cares-runconfig-credential-2).
+    """
+    from pathlib import Path
+
+    from tap_auth.actors import BOOTLOADER, SCHEDULER, acting_as, get_builtin_actor
+    from tap_cares.models import Collector
+    from tap_cares.registry import reconcile_collector_nodes
+    from tap_cares.secrets.models import Secret, SecretRef
+    from tap_cares.secrets.registry import secret_registry
+    from tap_cares.services import run_collection
+    from tap_cares.services.run_configuration import create_run_configuration
+    from tap_grid.caller_context import CallerContext
+
+    monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
+    reconcile_collector_nodes()
+    collector = Collector.objects.get(collector_registry="anchore:anchore")
+    config = runconfig.config()
+    scope, key = config.secret_ref.split(":", 1)
+    kind, data, _ = runconfig.envelope(key)
+    saved = secret_registry.all()
+    secret_registry.register(key, Secret(SecretRef(scope=scope, key=key), kind, "test", data, {}, Path("/dev/null")), scope=scope)
+    try:
+        with acting_as(get_builtin_actor(BOOTLOADER)):
+            configuration = create_run_configuration(component="anchore:anchore", name="demo", settings=config.settings, secret_ref=config.secret_ref)
+        with acting_as(get_builtin_actor(SCHEDULER)):
+            job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="test")
+    finally:
+        secret_registry._reset_for_testing(saved)
+    job.refresh_from_db()
+    return job
+
+
+@pytest.mark.django_db
+class TestThroughCore:
+    """req-anchore-run-report: the report core persists on the job when it fires the collector itself."""
+
+    def test_a_full_read_closes_the_job_complete_with_one_complete_account_scope(self, secrets, monkeypatch):
+        job = fired_through_core(monkeypatch, Instance())
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.report
+        assert [(s["kind"], s["key"], s["status"]) for s in job.report["scopes"]] == [("account", "acct", "complete")]
+        assert len(findings()) == 2
+
+    def test_an_image_not_read_closes_the_job_partial_and_keeps_what_was_read(self, secrets, monkeypatch):
+        instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": OTHER, "analysis_status": "analyzed"}])
+        instance.vulns[OTHER] = [vuln("CVE-2024-0009")]
+        instance.failing.add(DIGEST)
+        job = fired_through_core(monkeypatch, instance)
+        assert (job.status, job.conclusion) == ("complete", "partial"), job.report
+        (scope,) = job.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("partial", "image_not_read")
+        assert {f.vulnerability_id for f in findings().values()} == {"CVE-2024-0009"}

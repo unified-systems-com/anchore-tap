@@ -198,9 +198,9 @@ class TestAgainstTheGrid:
         # Forced, so the test means the same on a grid whose installed seeds declare all three.
         monkeypatch.setattr(store, "declared_dimensions", lambda names: frozenset())
         configure(tmp_path, monkeypatch, {"running_only": True})
-        collector = run_against(monkeypatch, cluster())
+        ctx = run_against(monkeypatch, cluster())
         assert not [e for e in Entity.objects.all() if scopes.ALL & set(dimension_view(e))]
-        (said,) = [m for m in collector.results["info"] if m["message_code"] == "SCOPE_DIMENSIONS"]
+        (said,) = [m for m in ctx.report.entries("info") if m["message_code"] == "SCOPE_DIMENSIONS"]
         assert said["message_data"]["not_declared"] == sorted(scopes.ALL)
 
     def test_on_a_grid_that_cannot_compose_a_key_nothing_is_stamped_though_all_are_declared(self, tmp_path, monkeypatch):
@@ -214,7 +214,7 @@ class TestAgainstTheGrid:
         self.declare(*scopes.ALL)
         monkeypatch.setattr(keys, "spine_key", lambda model, values, dimensions=None: None)
         configure(tmp_path, monkeypatch, {"running_only": True})
-        collector = run_against(monkeypatch, cluster())
+        ctx = run_against(monkeypatch, cluster())
         assert not [e for e in Entity.objects.exclude(entity_type="dimension") if scopes.ALL & set(dimension_view(e))]
-        (said,) = [m for m in collector.results["info"] if m["message_code"] == "SCOPE_DIMENSIONS"]
+        (said,) = [m for m in ctx.report.entries("info") if m["message_code"] == "SCOPE_DIMENSIONS"]
         assert set(said["message_data"]["stamped"].values()) == {0} and said["message_data"]["not_declared"] == []

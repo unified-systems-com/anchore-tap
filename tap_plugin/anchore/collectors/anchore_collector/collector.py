@@ -41,6 +41,9 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from tap_cares.collectors import CeilingExceeded, CollectorBase, CollectorConfig, run_with_ceiling
+from tap_cares.run_context import CollectionContext
+from tap_cares.run_record import AccountMismatchError
+from tap_cares.run_report import Scope
 from tap_cares.secrets.models import SecretRef
 from tap_cares.secrets.registry import resolve_secret
 from tap_grid.grift.upgrade import build_header
@@ -88,6 +91,9 @@ _SITE_VEX = "2bfb"
 _SITE_SCOPES = "c9fe"
 _SITE_NEUTRAL = "6251"
 _SITE_ACCOUNT_CONFIRMED = "a1cc"
+
+#: The run's one scope is the account its configuration names (TAP convention `account`).
+_SCOPE_KIND = "account"
 
 #: A read's own budget is TOTAL_BUDGET_SECONDS; the ceiling sits above it so the client's
 #: retry accounting ends the call first and the ceiling only catches what that cannot (DNS, a trickle).
@@ -199,6 +205,11 @@ class _Scanner:
     images_out_of_time: int = 0
     #: Ancestors left unwritten because none of their tags is inside repository_prefixes.
     ancestors_out_of_scope: int = 0
+    #: Per-image reads attempted that did not return a usable answer (req-anchore-run-report-2):
+    #: ancestor lists, policy evaluations (not counting those the run limit stopped) and VEX lists.
+    ancestors_not_read: int = 0
+    policy_not_read: int = 0
+    vex_not_read: int = 0
     images_base_refused: int = 0
     #: ARN -> batch ref of each aws_core ECS node this scanner staged for creation.
     ecs_created: dict[str, str] = field(default_factory=dict)
@@ -338,22 +349,47 @@ class AnchoreCollector(CollectorBase):
             summary="The configuration is usable.",
         )
 
-    def run(self) -> None:
-        self.record_info(_SITE_RUN_STARTED, "RUN_STARTED", "Anchore collection started.")
+    def run(self, ctx: CollectionContext) -> None:
+        """One collection of the instance and account this configuration names (req-anchore-run-report).
+
+        Everything the run says goes through `ctx`: one `account` scope, declared once the
+        configuration resolves, and finished `complete`, `partial` (a read the run attempted did not
+        return: its shortfall codes are the reason and message) or `failed` (the scanner was skipped).
+        """
+        self._ctx = ctx
+        self._report = ctx.report
+        self._shortfalls: list[str] = []
+        self._report.info(_SITE_RUN_STARTED, "RUN_STARTED", "Anchore collection started.")
         try:
             credential = _resolve(self.config)
         except (CredentialError, SettingsError) as exc:
-            self.record_error(_SITE_NO_CREDENTIAL, "NOT_CONFIGURED", f"{exc}; nothing was read or written.", message_data={"credential": self.config.secret_ref})
+            # Raised before any scope is declared: core closes the run failed / error, scopes undeclared.
+            self._report.error(_SITE_NO_CREDENTIAL, "NOT_CONFIGURED", f"{exc}; nothing was read or written.", message_data={"credential": self.config.secret_ref})
+            self._report.set_summary(f"The configuration cannot be used: {exc}")
             raise AnchoreCollectorError(str(exc)) from None
 
+        # One configuration is one instance and account, so the run has one scope (req-anchore-run-report-1).
+        account = Scope(_SCOPE_KIND, credential.account)
+        self._report.declare_scopes([account])
         shared = _Shared()
         try:
             scanner = self._scan(credential, "s0", shared)
         except _ScannerSkipped as exc:
-            self.record_error(_SITE_SCANNER_SKIPPED, "SCANNER_SKIPPED", str(exc), message_data={"credential": credential.qualified})
-            self.summary = "The scanner could not be read; nothing was written."
-            self.record_error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN", self.summary)
-            raise AnchoreCollectorError(self.summary) from None
+            self._report.error(_SITE_SCANNER_SKIPPED, "SCANNER_SKIPPED", str(exc), message_data={"credential": credential.qualified})
+            summary = "The scanner could not be read; nothing was written."
+            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN", summary)
+            self._report.scope_done(account, "failed", reason="scanner_skipped", message=str(exc))
+            self._report.set_summary(summary)
+            raise AnchoreCollectorError(summary) from None
+        except AccountMismatchError as exc:
+            # Core refused the account: this configuration's previous run reached another. Nothing was
+            # written. The scope is closed here and core's own error is raised again unchanged, so core
+            # still ends the run as it decides (req-tap-cares-runconfig-credential-6).
+            summary = "The account was refused: this configuration's previous run reached another account; nothing was written."
+            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN", summary)
+            self._report.scope_done(account, "failed", reason="account_mismatch", message=str(exc))
+            self._report.set_summary(summary)
+            raise
         nodes, edges = scanner.nodes, scanner.edges
         written = [f"{credential.qualified}: {scanner.findings} finding(s), {scanner.resolved} resolved, {scanner.images_read} image(s) read, {scanner.images_not_read} not read, {scanner.sboms} SBOM(s) recorded, {scanner.runtime_images} running image record(s), {scanner.ecs_links} ECS container(s) linked"]
 
@@ -361,17 +397,31 @@ class AnchoreCollector(CollectorBase):
         declared = store.declared_dimensions(scopes.ALL)
         stamped = scopes.stamp(nodes, edges, declared, store.spine_key, decompose.host_key)
         missing = sorted(scopes.ALL - declared)
-        self.record_info(_SITE_SCOPES, "SCOPE_DIMENSIONS", "Scope dimensions stamped: " + ", ".join(f"{count} node(s) with {key}" for key, count in stamped.items()) + (f". Not declared on this grid, so not stamped: {', '.join(missing)}." if missing else "."), message_data={"stamped": stamped, "not_declared": missing})
+        self._report.info(_SITE_SCOPES, "SCOPE_DIMENSIONS", "Scope dimensions stamped: " + ", ".join(f"{count} node(s) with {key}" for key, count in stamped.items()) + (f". Not declared on this grid, so not stamped: {', '.join(missing)}." if missing else "."), message_data={"stamped": stamped, "not_declared": missing})
         # One write per batch of at most limits.max_batch_rows rows (req-anchore-limits-7).
         max_rows = credential.settings.max_batch_rows
         batches, unsplit = batching.split(nodes, edges, max_rows, store.natural_key_of)
         if unsplit is not None:
-            self.record_warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The run's {len(nodes) + len(edges)} row(s) were written as one batch, over the limit of {max_rows}: {unsplit}.")
+            self._report.warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The run's {len(nodes) + len(edges)} row(s) were written as one batch, over the limit of {max_rows}: {unsplit}.")
         elif len(batches) > 1:
-            self.record_info(_SITE_BATCHES, "BATCHES", f"The run's {len(nodes) + len(edges)} row(s) were written as {len(batches)} batches of at most {max_rows}.", message_data={"rows": len(nodes) + len(edges), "batches": len(batches), "max_rows": max_rows})
-        self.submit_grift(self._document(batches, written))
-        self.summary = "; ".join(written)
-        self.record_info(_SITE_RUN_FINISHED, "RUN_FINISHED", self.summary)
+            self._report.info(_SITE_BATCHES, "BATCHES", f"The run's {len(nodes) + len(edges)} row(s) were written as {len(batches)} batches of at most {max_rows}.", message_data={"rows": len(nodes) + len(edges), "batches": len(batches), "max_rows": max_rows})
+        ctx.submit_grift(self._document(batches, written))
+        summary = "; ".join(written)
+        self._report.info(_SITE_RUN_FINISHED, "RUN_FINISHED", summary)
+        self._report.set_summary(summary)
+        for label in ("findings", "resolved", "images_read", "images_not_read", "sboms", "runtime_images", "ecs_links"):
+            self._report.count(label, getattr(scanner, label))
+        if self._shortfalls:
+            # The first shortfall names the reason; the message lists each, in the order they happened.
+            codes = list(dict.fromkeys(self._shortfalls))
+            self._report.scope_done(account, "partial", reason=codes[0].lower(), message="Not read: " + ", ".join(codes) + ".")
+        else:
+            self._report.scope_done(account, "complete")
+
+    def _shortfall(self, site: str, message_code: str, message: str, *, message_data: dict[str, Any] | None = None) -> None:
+        """A read the run attempted did not return: a warning, and the account scope ends partial."""
+        self._report.warn(site, message_code, message, message_data=message_data)
+        self._shortfalls.append(message_code)
 
     def _scan(self, credential: Credential, tag: str, shared: _Shared) -> _Scanner:
         sources = shipped_manifest()
@@ -386,7 +436,7 @@ class AnchoreCollector(CollectorBase):
 
         if credential.plaintext:
             # Allowed on purpose (the operator wrote the scheme), but never silent.
-            self.record_warn(_SITE_PLAINTEXT, "PLAINTEXT_TRANSPORT", f"{credential.qualified}: this instance is read over plain http, so the credential and every response cross the network unencrypted.", message_data={"credential": credential.qualified})
+            self._report.warn(_SITE_PLAINTEXT, "PLAINTEXT_TRANSPORT", f"{credential.qualified}: this instance is read over plain http, so the credential and every response cross the network unencrypted.", message_data={"credential": credential.qualified})
 
         # The run time limit counts from here, the first request (req-anchore-limits-3).
         limit = credential.settings.max_run_minutes
@@ -400,8 +450,8 @@ class AnchoreCollector(CollectorBase):
                 raise _ScannerSkipped(f"{credential.qualified}: the probe did not finish within its ceiling; nothing was read or written") from None
             # The probe has read GET /account and it named the configured account; core refuses the run
             # (misconfigured) if this configuration's previous run reached another (req-tap-cares-runconfig-credential-6).
-            self.confirm_account(credential.account)
-            self.record_info(_SITE_ACCOUNT_CONFIRMED, "ACCOUNT_CONFIRMED", f"{credential.qualified}: GET /account named the configured account.", message_data={"credential": credential.qualified})
+            self._ctx.confirm_account(credential.account)
+            self._report.info(_SITE_ACCOUNT_CONFIRMED, "ACCOUNT_CONFIRMED", f"{credential.qualified}: GET /account named the configured account.", message_data={"credential": credential.qualified})
             try:
                 gate = _bounded(lambda: run_selftest(client, previous_spec_served=previous_spec_served(previous.selftest_detail if previous else None), sources=sources), "selftest")
             except CeilingExceeded:
@@ -409,11 +459,11 @@ class AnchoreCollector(CollectorBase):
             if gate.stops_the_run:
                 raise _ScannerSkipped(f"{credential.qualified}: the self-test failed: {gate.detail['differences'][0]['message'] if gate.detail.get('differences') else 'see the scan run'}; nothing was written")
             for difference in gate.detail.get("differences", []):
-                self.record_warn(_SITE_SELFTEST, "SELFTEST_DIFFERENCE", f"{credential.qualified}: {difference.get('level')}: {difference.get('message')}")
+                self._report.warn(_SITE_SELFTEST, "SELFTEST_DIFFERENCE", f"{credential.qualified}: {difference.get('level')}: {difference.get('message')}")
             not_read.extend(probe.not_read())
             not_read.extend(gate.scan_run_fields()["scopes_not_read"])
             for stale in probe.stale_feeds(started, FEED_MAX_AGE):
-                self.record_warn(_SITE_STALE_FEEDS, "FEED_STALE", f"{credential.qualified}: feed {stale['feed']} group {stale['group']} last synced {stale['age_seconds']} seconds ago.", message_data=stale)
+                self._report.warn(_SITE_STALE_FEEDS, "FEED_STALE", f"{credential.qualified}: feed {stale['feed']} group {stale['group']} last synced {stale['age_seconds']} seconds ago.", message_data=stale)
 
             self._images(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, started, deadline)
 
@@ -476,7 +526,7 @@ class AnchoreCollector(CollectorBase):
             "images_not_in_anchore": len(plan.not_in_anchore),
             "inventory_stale": running.stale if running is not None else None,
         }
-        self.record_info(_SITE_SCOPE, "SCOPE_APPLIED", f"{credential.qualified}: {plan.images_selected} of {plan.images_listed} listed image(s) selected, {plan.images_out_of_scope} out of scope, {len(plan.not_in_anchore)} running digest(s) not in the image list, {running.out_of_repository if running is not None else 0} running record(s) outside the repository prefixes.", message_data={**out.run_fields, "inventory_out_of_repository": running.out_of_repository if running is not None else None})
+        self._report.info(_SITE_SCOPE, "SCOPE_APPLIED", f"{credential.qualified}: {plan.images_selected} of {plan.images_listed} listed image(s) selected, {plan.images_out_of_scope} out of scope, {len(plan.not_in_anchore)} running digest(s) not in the image list, {running.out_of_repository if running is not None else 0} running record(s) outside the repository prefixes.", message_data={**out.run_fields, "inventory_out_of_repository": running.out_of_repository if running is not None else None})
         for index, digest in enumerate(plan.digests):
             image = chosen[digest]
             scope = f"image:{digest}"
@@ -512,7 +562,7 @@ class AnchoreCollector(CollectorBase):
                 why = failure.reason if failure else "the response held no vulnerability list"
                 not_read.append({"scope": scope, "reason": why})
                 out.images_not_read += 1
-                self.record_warn(_SITE_IMAGE_NOT_READ, "IMAGE_NOT_READ", f"{credential.qualified}: image {index} was not read ({why}); its findings were left as they were.")
+                self._shortfall(_SITE_IMAGE_NOT_READ, "IMAGE_NOT_READ", f"{credential.qualified}: image {index} was not read ({why}); its findings were left as they were.")
                 # The documents are separate reads: a failed vulnerability read does not stop them.
                 self._ensure_host(out, digest, f"{tag}:h{index}", shared)
                 self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
@@ -567,37 +617,44 @@ class AnchoreCollector(CollectorBase):
         if not out_of_time:
             self._kubernetes(client, credential, extract, by_id, out, tag, shared, inventory_read, not_read, started)
         if out_of_time or out.images_out_of_time:
-            self.record_warn(_SITE_RUN_LIMIT, "RUN_TIME_LIMIT_REACHED", f"{credential.qualified}: the run reached its {settings.max_run_minutes}-minute limit; {out.images_out_of_time} image(s) were not read and their findings were left as they were. What was read is written.", message_data={"max_run_minutes": settings.max_run_minutes, "images_not_read": out.images_out_of_time})
+            self._shortfall(_SITE_RUN_LIMIT, "RUN_TIME_LIMIT_REACHED", f"{credential.qualified}: the run reached its {settings.max_run_minutes}-minute limit; {out.images_out_of_time} image(s) were not read and their findings were left as they were. What was read is written.", message_data={"max_run_minutes": settings.max_run_minutes, "images_not_read": out.images_out_of_time})
         read.extend(inventory_read)
         for gone in sorted(store.current_target_keys(credential.scanner_key) - set(chosen)):
             # An image that left the list is not a cleared image: its findings stay as they were, and say so.
             not_read.append({"scope": f"image:{gone}", "reason": "no longer in the image list; its findings were left as they were"})
         if out.images_read:
-            self.record_info(_SITE_BASE_IMAGE, "BASE_IMAGES", f"{credential.qualified}: Anchore named a base image for {out.images_with_base} of {out.images_read} image(s) read; {out.images_base_refused} were read without the base parameter; {len(out.built_on)} ancestor link(s) written, {out.ancestors_out_of_scope} ancestor(s) outside the repository prefixes not written.", message_data={"images_read": out.images_read, "with_base": out.images_with_base, "base_refused": out.images_base_refused, "ancestor_links": len(out.built_on), "ancestors_out_of_scope": out.ancestors_out_of_scope})
+            self._report.info(_SITE_BASE_IMAGE, "BASE_IMAGES", f"{credential.qualified}: Anchore named a base image for {out.images_with_base} of {out.images_read} image(s) read; {out.images_base_refused} were read without the base parameter; {len(out.built_on)} ancestor link(s) written, {out.ancestors_out_of_scope} ancestor(s) outside the repository prefixes not written.", message_data={"images_read": out.images_read, "with_base": out.images_with_base, "base_refused": out.images_base_refused, "ancestor_links": len(out.built_on), "ancestors_out_of_scope": out.ancestors_out_of_scope})
         if out.policy_evaluations or out.policy_untagged or out.policy_superseded:
-            self.record_info(_SITE_POLICY, "POLICY_EVALUATIONS", f"{credential.qualified}: {out.policy_evaluations} policy evaluation(s) read, {out.policy_failures} failing; {out.policy_untagged} image(s) carry no tag and so have no evaluation; {out.policy_superseded} earlier verdict(s) marked superseded.", message_data={"evaluations": out.policy_evaluations, "failing": out.policy_failures, "untagged_images": out.policy_untagged, "superseded": out.policy_superseded})
+            self._report.info(_SITE_POLICY, "POLICY_EVALUATIONS", f"{credential.qualified}: {out.policy_evaluations} policy evaluation(s) read, {out.policy_failures} failing; {out.policy_untagged} image(s) carry no tag and so have no evaluation; {out.policy_superseded} earlier verdict(s) marked superseded.", message_data={"evaluations": out.policy_evaluations, "failing": out.policy_failures, "untagged_images": out.policy_untagged, "superseded": out.policy_superseded})
         if out.neutral_findings:
-            self.record_info(_SITE_NEUTRAL, "NEUTRAL_FINDINGS", f"{credential.qualified}: {out.neutral_findings} neutral finding(s) written beside Anchore's own; {out.vulnerabilities_created} shared vulnerability record(s) created, {out.vulnerabilities_scored} given Anchore's CVSS score.", message_data={"findings": out.neutral_findings, "vulnerabilities_created": out.vulnerabilities_created, "vulnerabilities_scored": out.vulnerabilities_scored})
+            self._report.info(_SITE_NEUTRAL, "NEUTRAL_FINDINGS", f"{credential.qualified}: {out.neutral_findings} neutral finding(s) written beside Anchore's own; {out.vulnerabilities_created} shared vulnerability record(s) created, {out.vulnerabilities_scored} given Anchore's CVSS score.", message_data={"findings": out.neutral_findings, "vulnerabilities_created": out.vulnerabilities_created, "vulnerabilities_scored": out.vulnerabilities_scored})
         if out.vex_annotations or out.vex_unusable or out.vex_withdrawn:
-            self.record_info(_SITE_VEX, "VEX_ANNOTATIONS", f"{credential.qualified}: {out.vex_annotations} VEX annotation(s) read, {out.vex_finding_links} joined to a finding; {out.vex_unusable} could not be stored; {out.vex_withdrawn} earlier annotation(s) marked withdrawn.", message_data={"read": out.vex_annotations, "finding_links": out.vex_finding_links, "unusable": out.vex_unusable, "withdrawn": out.vex_withdrawn})
+            self._report.info(_SITE_VEX, "VEX_ANNOTATIONS", f"{credential.qualified}: {out.vex_annotations} VEX annotation(s) read, {out.vex_finding_links} joined to a finding; {out.vex_unusable} could not be stored; {out.vex_withdrawn} earlier annotation(s) marked withdrawn.", message_data={"read": out.vex_annotations, "finding_links": out.vex_finding_links, "unusable": out.vex_unusable, "withdrawn": out.vex_withdrawn})
+        for count, site, code, what in (
+            (out.ancestors_not_read, _SITE_BASE_IMAGE, "ANCESTORS_NOT_READ", "ancestor list(s)"),
+            (out.policy_not_read, _SITE_POLICY, "POLICY_NOT_READ", "policy evaluation(s)"),
+            (out.vex_not_read, _SITE_VEX, "VEX_NOT_READ", "VEX annotation list(s)"),
+        ):
+            if count:
+                self._shortfall(site, code, f"{credential.qualified}: {count} {what} did not return a usable answer; each is listed as not read on the scan run, and what they would have updated was left as it was.", message_data={"count": count})
         if out.sboms_parsed:
-            self.record_info(_SITE_SBOM_PARSED, "SBOMS_PARSED", f"{credential.qualified}: {out.sboms_parsed} CycloneDX SBOM(s) parsed as source-authenticated; the inventory of {out.sboms_staged} was written ({len(out.inventory_refs)} row(s)); {out.package_links} finding(s) joined to a package.", message_data={"parsed": out.sboms_parsed, "staged": out.sboms_staged, "rows": len(out.inventory_refs), "package_links": out.package_links})
+            self._report.info(_SITE_SBOM_PARSED, "SBOMS_PARSED", f"{credential.qualified}: {out.sboms_parsed} CycloneDX SBOM(s) parsed as source-authenticated; the inventory of {out.sboms_staged} was written ({len(out.inventory_refs)} row(s)); {out.package_links} finding(s) joined to a package.", message_data={"parsed": out.sboms_parsed, "staged": out.sboms_staged, "rows": len(out.inventory_refs), "package_links": out.package_links})
         if out.hosts_created:
-            self.record_info(_SITE_HOST_CREATED, "IMAGE_HOSTS_CREATED", f"{credential.qualified}: {out.hosts_created} image host(s) did not exist on the grid and were written with only their digest.")
+            self._report.info(_SITE_HOST_CREATED, "IMAGE_HOSTS_CREATED", f"{credential.qualified}: {out.hosts_created} image host(s) did not exist on the grid and were written with only their digest.")
         if out.unlinked_images:
-            self.record_warn(_SITE_NOT_LINKED, "IMAGES_NOT_LINKED", f"{credential.qualified}: {out.unlinked_images} image(s) have a digest that is not a plain sha256 digest, so their findings and documents have no host edge.")
+            self._report.warn(_SITE_NOT_LINKED, "IMAGES_NOT_LINKED", f"{credential.qualified}: {out.unlinked_images} image(s) have a digest that is not a plain sha256 digest, so their findings and documents have no host edge.")
         missed = [n for n in not_read if n["scope"].startswith("sbom:")]
         if missed:
-            self.record_warn(_SITE_SBOM_NOT_READ, "SBOM_NOT_READ", f"{credential.qualified}: {len(missed)} SBOM read(s) did not return a document.", message_data={"count": len(missed), "reads": missed[:_LISTED]})
+            self._shortfall(_SITE_SBOM_NOT_READ, "SBOM_NOT_READ", f"{credential.qualified}: {len(missed)} SBOM read(s) did not return a document.", message_data={"count": len(missed), "reads": missed[:_LISTED]})
         if unidentified:
             not_read.append({"scope": "source:images:entries", "reason": f"{unidentified} entry(ies) of the image list named no usable image_digest and were not read"})
-            self.record_warn(_SITE_IMAGES_NOT_READ, "IMAGES_NOT_READ", f"{credential.qualified}: {unidentified} entry(ies) of the image list named no usable image_digest and were not read.")
+            self._report.warn(_SITE_IMAGES_NOT_READ, "IMAGES_NOT_READ", f"{credential.qualified}: {unidentified} entry(ies) of the image list named no usable image_digest and were not read.")
         if repeated:
-            self.record_warn(_SITE_IMAGES_NOT_READ, "IMAGES_REPEATED", f"{credential.qualified}: {repeated} entry(ies) of the image list repeated a digest already listed and were read once.")
+            self._report.warn(_SITE_IMAGES_NOT_READ, "IMAGES_REPEATED", f"{credential.qualified}: {repeated} entry(ies) of the image list repeated a digest already listed and were read once.")
         if dropped:
-            self.record_warn(_SITE_FIELDS_DROPPED, "FIELDS_DROPPED", f"{credential.qualified}: {len(dropped)} value(s) could not be held by the model; each is listed with what became of it.", message_data={"count": len(dropped), "values": dropped[:_LISTED]})
+            self._report.warn(_SITE_FIELDS_DROPPED, "FIELDS_DROPPED", f"{credential.qualified}: {len(dropped)} value(s) could not be held by the model; each is listed with what became of it.", message_data={"count": len(dropped), "values": dropped[:_LISTED]})
         if skipped or duplicates or uncarried:
-            self.record_warn(_SITE_ENTRIES, "ENTRIES_NOT_STORED", f"{credential.qualified}: {skipped} entry(ies) named no usable identifier, {duplicates} repeated an assertion already held, and {len(uncarried)} response key(s) are not stored.", message_data={"skipped": skipped, "duplicates": duplicates, "uncarried_keys": sorted(uncarried)})
+            self._report.warn(_SITE_ENTRIES, "ENTRIES_NOT_STORED", f"{credential.qualified}: {skipped} entry(ies) named no usable identifier, {duplicates} repeated an assertion already held, and {len(uncarried)} response key(s) are not stored.", message_data={"skipped": skipped, "duplicates": duplicates, "uncarried_keys": sorted(uncarried)})
 
     def _running(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], started: datetime, read: list[str], not_read: list[dict[str, str]]) -> scoping.Running | None:
         """The running selection from Anchore's inventory, or None when the inventory could not be read.
@@ -612,7 +669,7 @@ class AnchoreCollector(CollectorBase):
         if failure is not None or not isinstance(items, list):
             why = failure.reason if failure is not None else "the response held no item list"
             not_read.append({"scope": "source:inventories", "reason": f"{why}; no running image was selected"})
-            self.record_warn(_SITE_INVENTORY_NOT_READ, "INVENTORY_NOT_READ", f"{credential.qualified}: the runtime inventory was not read ({why}); no running image was selected.")
+            self._shortfall(_SITE_INVENTORY_NOT_READ, "INVENTORY_NOT_READ", f"{credential.qualified}: the runtime inventory was not read ({why}); no running image was selected.")
             return None
         read.append("source:inventories")
         containers, why = self._ecs_containers(client, extract, by_id["ecs_containers"])
@@ -620,7 +677,7 @@ class AnchoreCollector(CollectorBase):
             read.append("source:ecs-containers")
         else:
             not_read.append({"scope": "source:ecs-containers", "reason": f"{why}; no ECS container was selected"})
-            self.record_warn(_SITE_INVENTORY_NOT_READ, "ECS_CONTAINERS_NOT_READ", f"{credential.qualified}: the ECS container list was not read ({why}); no ECS container was selected.")
+            self._shortfall(_SITE_INVENTORY_NOT_READ, "ECS_CONTAINERS_NOT_READ", f"{credential.qualified}: the ECS container list was not read ({why}); no ECS container was selected.")
         return scoping.select_running([item for item in items if isinstance(item, dict)], containers, credential.settings, started)
 
     def _ecs_containers(self, client: ReadOnlyClient, extract: dict[str, Any], source: Source) -> tuple[list[dict[str, Any]], str | None]:
@@ -681,9 +738,9 @@ class AnchoreCollector(CollectorBase):
                 out.edges.append(decompose.edge_between_keys(f"{ref}:p{position}", "INDEXES_PLATFORM_IMAGE__anchore", "computing_core__host", decompose.host_key(digest), "computing_core__host", decompose.host_key(image)))
             several += len([image for image in analyzed if image != digest]) > 1
         if out.platform_of:
-            self.record_info(_SITE_PARENT_DIGEST, "RUNNING_DIGESTS_MATCHED_BY_PARENT", f"{credential.qualified}: {len({index for index, _ in out.platform_of})} running digest(s) were matched to analyzed image(s) by parent_digest; {several} runtime record(s) had more than one analyzed image under their digest and all were read.", message_data={"indexes": len({index for index, _ in out.platform_of}), "links": len(out.platform_of), "records_with_several": several})
+            self._report.info(_SITE_PARENT_DIGEST, "RUNNING_DIGESTS_MATCHED_BY_PARENT", f"{credential.qualified}: {len({index for index, _ in out.platform_of})} running digest(s) were matched to analyzed image(s) by parent_digest; {several} runtime record(s) had more than one analyzed image under their digest and all were read.", message_data={"indexes": len({index for index, _ in out.platform_of}), "links": len(out.platform_of), "records_with_several": several})
         if unusable or running.no_digest or running.ecs_without_inventory:
-            self.record_warn(_SITE_INVENTORY_UNUSABLE, "INVENTORY_RECORDS_NOT_USED", f"{credential.qualified}: {running.no_digest} inventory record(s) named no usable digest, {unusable} named no usable type or context, and {running.ecs_without_inventory} ECS container(s) had no recent inventory item to take a last-seen time from.", message_data={"no_digest": running.no_digest, "unusable": unusable, "ecs_without_inventory": running.ecs_without_inventory})
+            self._report.warn(_SITE_INVENTORY_UNUSABLE, "INVENTORY_RECORDS_NOT_USED", f"{credential.qualified}: {running.no_digest} inventory record(s) named no usable digest, {unusable} named no usable type or context, and {running.ecs_without_inventory} ECS container(s) had no recent inventory item to take a last-seen time from.", message_data={"no_digest": running.no_digest, "unusable": unusable, "ecs_without_inventory": running.ecs_without_inventory})
 
     def _kubernetes(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]], started: datetime) -> None:
         """With ``create.kubernetes``: write the Kubernetes objects behind the running containers (req-anchore-inventory-kubernetes).
@@ -702,7 +759,7 @@ class AnchoreCollector(CollectorBase):
             rows, why = self._paged(client, extract, by_id[source_id], wrappers)
             if why is not None:
                 not_read.append({"scope": "create:kubernetes", "reason": f"{by_id[source_id].path}: {why}; no Kubernetes object was written"})
-                self.record_warn(_SITE_KUBERNETES, "KUBERNETES_NOT_READ", f"{credential.qualified}: {by_id[source_id].path} was not read ({why}); no Kubernetes object was written.")
+                self._shortfall(_SITE_KUBERNETES, "KUBERNETES_NOT_READ", f"{credential.qualified}: {by_id[source_id].path} was not read ({why}); no Kubernetes object was written.")
                 return
             lists[source_id] = rows
         read.append("create:kubernetes")
@@ -767,7 +824,7 @@ class AnchoreCollector(CollectorBase):
             not_read.append({"scope": "create:kubernetes:annotations:excluded", "reason": f"{len(plan.annotations_left_out)} annotation(s) on written objects were left out because their key is excluded: {', '.join(left_out)}"})
         if plan.unusable:
             not_read.append({"scope": "create:kubernetes:unusable", "reason": f"{plan.unusable} Kubernetes container record(s) named no usable name, context or listed pod and were not written"})
-        self.record_info(_SITE_KUBERNETES, "KUBERNETES_WRITTEN", f"{credential.qualified}: {counts['containers']} container(s) in {counts['pods']} pod(s), {counts['namespaces']} namespace(s), {counts['nodes']} node(s), {counts['clusters']} cluster(s); {counts['stale']} not seen recently, {counts['out_of_scope']} out of scope, {counts['unusable']} unusable, {counts['fallback_clusters']} cluster(s) keyed by name.", message_data=counts)
+        self._report.info(_SITE_KUBERNETES, "KUBERNETES_WRITTEN", f"{credential.qualified}: {counts['containers']} container(s) in {counts['pods']} pod(s), {counts['namespaces']} namespace(s), {counts['nodes']} node(s), {counts['clusters']} cluster(s); {counts['stale']} not seen recently, {counts['out_of_scope']} out of scope, {counts['unusable']} unusable, {counts['fallback_clusters']} cluster(s) keyed by name.", message_data=counts)
 
     def _ecs_create(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], running: scoping.Running | None, out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
         """With ``create.ecs``: stage the aws_core ECS nodes the grid does not hold (req-anchore-shared-5, -11, -12).
@@ -783,7 +840,7 @@ class AnchoreCollector(CollectorBase):
         if why_tasks is not None or why_services is not None:
             why = f"ECS tasks: {why_tasks}" if why_tasks is not None else f"ECS services: {why_services}"
             not_read.append({"scope": "create:ecs", "reason": f"{why}; no ECS node was created"})
-            self.record_warn(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}; no ECS node was created.")
+            self._shortfall(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}; no ECS node was created.")
             return
         plan = scoping.plan_ecs_creation(running.ecs_containers, tasks, services, credential.settings)
         wanted = {"container": plan.containers, "task": plan.tasks, "service": plan.services, "cluster": plan.clusters}
@@ -799,7 +856,7 @@ class AnchoreCollector(CollectorBase):
             found = store.aws_nodes_on_grid(entity_type, key, set(nodes))
             if found is None:
                 not_read.append({"scope": "create:ecs", "reason": "aws_core is not installed, so no ECS node was created"})
-                self.record_info(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: aws_core is not installed; no ECS node was created.")
+                self._report.info(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: aws_core is not installed; no ECS node was created.")
                 return
             existing[kind] = found
         try:
@@ -808,7 +865,7 @@ class AnchoreCollector(CollectorBase):
             # Which names aws_core uses cannot be told, and a guess would mislabel every node created.
             # The scope is recorded as not read, and only as that: nothing of it was done.
             not_read.append({"scope": "create:ecs", "reason": f"{exc}; no ECS node was created"})
-            self.record_warn(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {exc}; no ECS node was created.")
+            self._shortfall(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {exc}; no ECS node was created.")
             return
         # A key with no Dimension node would have the grid refuse the whole batch, findings and all.
         # So the provider's dimensions are checked first, and where one is missing only this step is given up.
@@ -817,7 +874,7 @@ class AnchoreCollector(CollectorBase):
         if missing:
             why = f"the grid has no Dimension node for {', '.join(missing)}, which the installed aws_core does not declare; no ECS node was created"
             not_read.append({"scope": "create:ecs", "reason": why})
-            self.record_warn(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}.")
+            self._shortfall(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}.")
             return
         read.append("create:ecs")
         created = dict.fromkeys(wanted, 0)
@@ -863,7 +920,7 @@ class AnchoreCollector(CollectorBase):
                 out.edges.append(decompose.edge_ends(f"{tag}:ece{number}", f"{slug}__aws_core", source, target))
         if plan.rejected:
             not_read.append({"scope": "create:ecs:rejected", "reason": f"{plan.rejected} selected ECS container(s) had an ARN, or an ancestor's ARN, that is not a well-formed ECS ARN in one partition, region and listed account; nothing was created for them"})
-        self.record_info(_SITE_ECS_CREATE, "ECS_CREATED", f"{credential.qualified}: created {created['container']} ECS container(s), {created['task']} task(s), {created['service']} service(s) and {created['cluster']} cluster(s) the grid did not hold; {plan.rejected} container(s) rejected.", message_data={"created": created, "rejected": plan.rejected})
+        self._report.info(_SITE_ECS_CREATE, "ECS_CREATED", f"{credential.qualified}: created {created['container']} ECS container(s), {created['task']} task(s), {created['service']} service(s) and {created['cluster']} cluster(s) the grid did not hold; {plan.rejected} container(s) rejected.", message_data={"created": created, "rejected": plan.rejected})
 
     def _ecs_links(self, credential: Credential, running: scoping.Running | None, out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
         """Join each selected ECS container to the aws_core container with its ARN, where the grid has one.
@@ -883,7 +940,7 @@ class AnchoreCollector(CollectorBase):
         found = store.ecs_containers_on_grid(set(by_arn))
         if found is None:
             not_read.append({"scope": "link:ecs-containers", "reason": "aws_core is not installed, so no ECS container was linked"})
-            self.record_info(_SITE_ECS_LINK, "ECS_LINK_NOT_READ", f"{credential.qualified}: aws_core is not installed; {len(by_arn)} ECS container(s) were not linked.")
+            self._report.info(_SITE_ECS_LINK, "ECS_LINK_NOT_READ", f"{credential.qualified}: aws_core is not installed; {len(by_arn)} ECS container(s) were not linked.")
             return
         read.append("link:ecs-containers")
         for number, (arn, digest) in enumerate(sorted(by_arn.items())):
@@ -901,7 +958,7 @@ class AnchoreCollector(CollectorBase):
         unresolved = len(set(by_arn) - found - set(out.ecs_created) - set(shared.ecs_created))
         if unresolved:
             not_read.append({"scope": "link:ecs-containers:unresolved", "reason": f"{unresolved} ECS container(s) have no aws_core container on the grid and were not linked"})
-        self.record_info(_SITE_ECS_LINK, "ECS_LINKED", f"{credential.qualified}: {out.ecs_links} ECS container(s) linked to their image, {unresolved} with no aws_core container on the grid.", message_data={"linked": out.ecs_links, "unresolved": unresolved})
+        self._report.info(_SITE_ECS_LINK, "ECS_LINKED", f"{credential.qualified}: {out.ecs_links} ECS container(s) linked to their image, {unresolved} with no aws_core container on the grid.", message_data={"linked": out.ecs_links, "unresolved": unresolved})
 
     def _ancestors(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source, digest: str, ref: str, out: _Scanner, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
         """Join an image to each image Anchore says forms its base layers (req-anchore-base-image-4, -5).
@@ -917,6 +974,7 @@ class AnchoreCollector(CollectorBase):
         body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest))
         if failure is not None or not isinstance(body, list):
             not_read.append({"scope": f"ancestors:{digest}", "reason": failure.reason if failure is not None else "the response held no ancestor list"})
+            out.ancestors_not_read += 1
             return
         read.append(f"ancestors:{digest}")
         for number, entry in enumerate(body):
@@ -965,6 +1023,7 @@ class AnchoreCollector(CollectorBase):
             node = decompose.policy_evaluation_node(f"{ref}:{number}", credential.scanner_key, digest, image_tag, body, run_id) if failure is None and isinstance(body, dict) else None
             if node is None:
                 not_read.append({"scope": scope, "reason": failure.reason if failure is not None else "the response named no policy, held no evaluation, or was for another tag or image"})
+                out.policy_not_read += 1
                 continue
             read.append(scope)
             out.nodes.append(node)
@@ -995,6 +1054,7 @@ class AnchoreCollector(CollectorBase):
         items = body.get("items") if failure is None and isinstance(body, dict) else None
         if not isinstance(items, list):
             not_read.append({"scope": scope, "reason": failure.reason if failure is not None else "the response held no list of annotations"})
+            out.vex_not_read += 1
             return
         staged: dict[str, dict[str, Any]] = {}
         unusable = 0
