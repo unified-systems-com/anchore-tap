@@ -42,6 +42,7 @@ from typing import Any, ClassVar
 
 from tap_cares.collectors import CeilingExceeded, CollectorBase, CollectorConfig, run_with_ceiling
 from tap_cares.run_context import CollectionContext
+from tap_cares.run_record import AccountMismatchError
 from tap_cares.run_report import Scope
 from tap_cares.secrets.models import SecretRef
 from tap_cares.secrets.registry import resolve_secret
@@ -204,6 +205,11 @@ class _Scanner:
     images_out_of_time: int = 0
     #: Ancestors left unwritten because none of their tags is inside repository_prefixes.
     ancestors_out_of_scope: int = 0
+    #: Per-image reads attempted that did not return a usable answer (req-anchore-run-report-2):
+    #: ancestor lists, policy evaluations (not counting those the run limit stopped) and VEX lists.
+    ancestors_not_read: int = 0
+    policy_not_read: int = 0
+    vex_not_read: int = 0
     images_base_refused: int = 0
     #: ARN -> batch ref of each aws_core ECS node this scanner staged for creation.
     ecs_created: dict[str, str] = field(default_factory=dict)
@@ -375,6 +381,15 @@ class AnchoreCollector(CollectorBase):
             self._report.scope_done(account, "failed", reason="scanner_skipped", message=str(exc))
             self._report.set_summary(summary)
             raise AnchoreCollectorError(summary) from None
+        except AccountMismatchError as exc:
+            # Core refused the account: this configuration's previous run reached another. Nothing was
+            # written. The scope is closed here and core's own error is raised again unchanged, so core
+            # still ends the run as it decides (req-tap-cares-runconfig-credential-6).
+            summary = "The account was refused: this configuration's previous run reached another account; nothing was written."
+            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN", summary)
+            self._report.scope_done(account, "failed", reason="account_mismatch", message=str(exc))
+            self._report.set_summary(summary)
+            raise
         nodes, edges = scanner.nodes, scanner.edges
         written = [f"{credential.qualified}: {scanner.findings} finding(s), {scanner.resolved} resolved, {scanner.images_read} image(s) read, {scanner.images_not_read} not read, {scanner.sboms} SBOM(s) recorded, {scanner.runtime_images} running image record(s), {scanner.ecs_links} ECS container(s) linked"]
 
@@ -615,6 +630,13 @@ class AnchoreCollector(CollectorBase):
             self._report.info(_SITE_NEUTRAL, "NEUTRAL_FINDINGS", f"{credential.qualified}: {out.neutral_findings} neutral finding(s) written beside Anchore's own; {out.vulnerabilities_created} shared vulnerability record(s) created, {out.vulnerabilities_scored} given Anchore's CVSS score.", message_data={"findings": out.neutral_findings, "vulnerabilities_created": out.vulnerabilities_created, "vulnerabilities_scored": out.vulnerabilities_scored})
         if out.vex_annotations or out.vex_unusable or out.vex_withdrawn:
             self._report.info(_SITE_VEX, "VEX_ANNOTATIONS", f"{credential.qualified}: {out.vex_annotations} VEX annotation(s) read, {out.vex_finding_links} joined to a finding; {out.vex_unusable} could not be stored; {out.vex_withdrawn} earlier annotation(s) marked withdrawn.", message_data={"read": out.vex_annotations, "finding_links": out.vex_finding_links, "unusable": out.vex_unusable, "withdrawn": out.vex_withdrawn})
+        for count, site, code, what in (
+            (out.ancestors_not_read, _SITE_BASE_IMAGE, "ANCESTORS_NOT_READ", "ancestor list(s)"),
+            (out.policy_not_read, _SITE_POLICY, "POLICY_NOT_READ", "policy evaluation(s)"),
+            (out.vex_not_read, _SITE_VEX, "VEX_NOT_READ", "VEX annotation list(s)"),
+        ):
+            if count:
+                self._shortfall(site, code, f"{credential.qualified}: {count} {what} did not return a usable answer; each is listed as not read on the scan run, and what they would have updated was left as it was.", message_data={"count": count})
         if out.sboms_parsed:
             self._report.info(_SITE_SBOM_PARSED, "SBOMS_PARSED", f"{credential.qualified}: {out.sboms_parsed} CycloneDX SBOM(s) parsed as source-authenticated; the inventory of {out.sboms_staged} was written ({len(out.inventory_refs)} row(s)); {out.package_links} finding(s) joined to a package.", message_data={"parsed": out.sboms_parsed, "staged": out.sboms_staged, "rows": len(out.inventory_refs), "package_links": out.package_links})
         if out.hosts_created:
@@ -737,7 +759,7 @@ class AnchoreCollector(CollectorBase):
             rows, why = self._paged(client, extract, by_id[source_id], wrappers)
             if why is not None:
                 not_read.append({"scope": "create:kubernetes", "reason": f"{by_id[source_id].path}: {why}; no Kubernetes object was written"})
-                self._report.warn(_SITE_KUBERNETES, "KUBERNETES_NOT_READ", f"{credential.qualified}: {by_id[source_id].path} was not read ({why}); no Kubernetes object was written.")
+                self._shortfall(_SITE_KUBERNETES, "KUBERNETES_NOT_READ", f"{credential.qualified}: {by_id[source_id].path} was not read ({why}); no Kubernetes object was written.")
                 return
             lists[source_id] = rows
         read.append("create:kubernetes")
@@ -818,7 +840,7 @@ class AnchoreCollector(CollectorBase):
         if why_tasks is not None or why_services is not None:
             why = f"ECS tasks: {why_tasks}" if why_tasks is not None else f"ECS services: {why_services}"
             not_read.append({"scope": "create:ecs", "reason": f"{why}; no ECS node was created"})
-            self._report.warn(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}; no ECS node was created.")
+            self._shortfall(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}; no ECS node was created.")
             return
         plan = scoping.plan_ecs_creation(running.ecs_containers, tasks, services, credential.settings)
         wanted = {"container": plan.containers, "task": plan.tasks, "service": plan.services, "cluster": plan.clusters}
@@ -843,7 +865,7 @@ class AnchoreCollector(CollectorBase):
             # Which names aws_core uses cannot be told, and a guess would mislabel every node created.
             # The scope is recorded as not read, and only as that: nothing of it was done.
             not_read.append({"scope": "create:ecs", "reason": f"{exc}; no ECS node was created"})
-            self._report.warn(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {exc}; no ECS node was created.")
+            self._shortfall(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {exc}; no ECS node was created.")
             return
         # A key with no Dimension node would have the grid refuse the whole batch, findings and all.
         # So the provider's dimensions are checked first, and where one is missing only this step is given up.
@@ -852,7 +874,7 @@ class AnchoreCollector(CollectorBase):
         if missing:
             why = f"the grid has no Dimension node for {', '.join(missing)}, which the installed aws_core does not declare; no ECS node was created"
             not_read.append({"scope": "create:ecs", "reason": why})
-            self._report.warn(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}.")
+            self._shortfall(_SITE_ECS_CREATE, "ECS_CREATE_NOT_READ", f"{credential.qualified}: {why}.")
             return
         read.append("create:ecs")
         created = dict.fromkeys(wanted, 0)
@@ -952,6 +974,7 @@ class AnchoreCollector(CollectorBase):
         body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest))
         if failure is not None or not isinstance(body, list):
             not_read.append({"scope": f"ancestors:{digest}", "reason": failure.reason if failure is not None else "the response held no ancestor list"})
+            out.ancestors_not_read += 1
             return
         read.append(f"ancestors:{digest}")
         for number, entry in enumerate(body):
@@ -1000,6 +1023,7 @@ class AnchoreCollector(CollectorBase):
             node = decompose.policy_evaluation_node(f"{ref}:{number}", credential.scanner_key, digest, image_tag, body, run_id) if failure is None and isinstance(body, dict) else None
             if node is None:
                 not_read.append({"scope": scope, "reason": failure.reason if failure is not None else "the response named no policy, held no evaluation, or was for another tag or image"})
+                out.policy_not_read += 1
                 continue
             read.append(scope)
             out.nodes.append(node)
@@ -1030,6 +1054,7 @@ class AnchoreCollector(CollectorBase):
         items = body.get("items") if failure is None and isinstance(body, dict) else None
         if not isinstance(items, list):
             not_read.append({"scope": scope, "reason": failure.reason if failure is not None else "the response held no list of annotations"})
+            out.vex_not_read += 1
             return
         staged: dict[str, dict[str, Any]] = {}
         unusable = 0

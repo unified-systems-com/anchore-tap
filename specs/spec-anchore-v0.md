@@ -187,10 +187,11 @@ The plugin registers no report extension.
 | ACID | Title | Status | Description | Notes |
 | --- | --- | --- | --- | --- |
 | req-anchore-run-report-1 | One Account Scope | Implemented | A run whose configuration resolves declares exactly one scope, `account:<configured account>`; a full read seals `complete` / `complete` with that scope `complete`. | `tests/test_collector_run.py::TestRunReport` |
-| req-anchore-run-report-2 | A Lost Read Is Partial | Implemented | A run in which an attempted image read failed seals `complete` / `partial` / `scope_partial`, with the scope `partial` / `image_not_read`; a run whose only warnings are about the data seals `complete`. | `tests/test_collector_run.py::TestRunReport` |
+| req-anchore-run-report-2 | A Lost Read Is Partial | Implemented | A run in which any read it attempted did not return seals `complete` / `partial` / `scope_partial`, with the scope `partial` and the first shortfall code as its reason: an image, the run-time limit, an SBOM, the inventory, the ECS container list, a Kubernetes list, the ECS task or service list (or the ECS creation step it feeds), a policy evaluation, a VEX list or an ancestor list. A run whose only warnings are about the data seals `complete`. | `tests/test_collector_run.py::TestRunReport` |
 | req-anchore-run-report-3 | A Skipped Scanner Fails | Implemented | A run whose scanner is skipped records the scope `failed` / `scanner_skipped`, sets the summary, and raises, so it seals `failed` / `error`. | `tests/test_collector_run.py::TestRunReport` |
 | req-anchore-run-report-4 | Undeclared Only When Unconfigured | Implemented | A configuration that cannot be used raises before declaring a scope, and the run seals `failed` / `error` with `scopes_declared = undeclared` and a `NOT_CONFIGURED` error. | `tests/test_collector_run.py::TestRunReport` |
 | req-anchore-run-report-5 | Nothing Read Off The Instance | Implemented | The collector calls no `record_*`, sets no `summary` or `results`, and calls `submit_grift` and `confirm_account` only on the context. | `tests/test_grift_header.py`, `tests/test_collector_run.py` |
+| req-anchore-run-report-6 | A Refused Account Fails The Scope | Implemented | When core refuses the account (`AccountMismatchError`), the run records the scope `failed` / `account_mismatch`, sets the summary, writes nothing and raises core's error again unchanged; the report seals valid, `failed` / `failed`. | `tests/test_collector_run.py::TestRunReport` |
 
 ### The Read-Only Client
 ----

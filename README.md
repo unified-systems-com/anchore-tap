@@ -153,8 +153,10 @@ lists, create a configuration (above), and fire the collector with it as the sch
         job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="dev-test")
 
 then read the job's `status`, `conclusion` and `report`. The report has one scope, `account:<account>`.
-`complete` means every read the run attempted returned. `partial` means some reads did not, and the scope's
-reason and message name which. `failed` means the scanner was skipped and nothing was written. With no envelope
+`complete` means every read the run attempted returned. `partial` means some reads did not (an image, an SBOM,
+the inventory, a Kubernetes or ECS list, a policy evaluation, a VEX or ancestor list, or the run-time limit), and
+the scope's reason and message name which; core then marks the run's lifecycle batch failed, while what was read
+stays written. `failed` means the scanner was skipped, or core refused the account, and nothing was written. With no envelope
 loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), which is the intended refusal.
 
 ## Standing it up

@@ -476,6 +476,38 @@ class TestRunReport:
         (scope,) = done.report["scopes"]
         assert (scope["status"], scope["reason"]) == ("partial", "image_not_read") and "IMAGE_NOT_READ" in scope["message"]
 
+    @pytest.mark.parametrize(
+        ("knob", "code"),
+        [("vex", "VEX_NOT_READ"), ("ancestors", "ANCESTORS_NOT_READ")],
+    )
+    def test_any_per_image_read_that_did_not_return_makes_the_scope_partial(self, secrets, monkeypatch, knob, code):
+        """A VEX or ancestor read that failed is a lost read like an image's, not a warning about the data."""
+        instance = Instance()
+        getattr(instance, knob)[DIGEST] = 500
+        done = sealed_after(monkeypatch, instance)
+        assert (done.status, done.conclusion) == ("complete", "partial")
+        (scope,) = done.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("partial", code.lower()) and code in scope["message"]
+
+    def test_an_account_core_refuses_fails_the_scope_and_raises_cores_error(self, secrets, monkeypatch):
+        """The scope is closed failed / account_mismatch, and core's own error is raised again unchanged."""
+        from tap_cares.run_record import AccountMismatchError
+
+        def refuse(self, identity):
+            raise AccountMismatchError("misconfigured: another account")
+
+        monkeypatch.setattr(CollectionContext, "confirm_account", refuse)
+        config = runconfig.config()
+        ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+        instance = Instance()
+        monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
+        with pytest.raises(AccountMismatchError):
+            AnchoreCollector(config).run(ctx)
+        done = seal(ctx.report, raised=True)
+        assert done.valid and (done.status, done.conclusion) == ("failed", "failed")
+        (scope,) = done.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("failed", "account_mismatch")
+
     def test_warnings_that_lose_no_read_leave_the_scope_complete(self, secrets, monkeypatch):
         instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": DIGEST, "analysis_status": "analyzed"}])
         done = sealed_after(monkeypatch, instance)
