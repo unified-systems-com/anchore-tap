@@ -33,32 +33,60 @@ class TestSettings:
     def test_the_defaults_are_the_cap_as_it_was_and_no_time_limit(self):
         settings = credential().settings
         assert (settings.max_response_bytes, settings.max_run_minutes) == (64 * MIB, None)
-        assert settings.as_recorded()["limits"] == {"max_response_mib": 64, "max_run_minutes": None, "max_batch_rows": 5000}
+        assert settings.as_recorded()["limits"] == {"max_response_mib": 64, "run_time": {"kind": "unlimited"}, "max_batch_rows": 5000}
 
     def test_the_envelope_sets_them(self):
-        settings = credential(max_response_mib=256, max_run_minutes=90).settings
+        settings = credential(max_response_mib=256, run_time={"kind": "minutes", "minutes": 90}).settings
         assert (settings.max_response_bytes, settings.max_run_minutes) == (256 * MIB, 90)
-        assert settings.as_recorded()["limits"] == {"max_response_mib": 256, "max_run_minutes": 90, "max_batch_rows": 5000}
+        assert settings.as_recorded()["limits"] == {"max_response_mib": 256, "run_time": {"kind": "minutes", "minutes": 90}, "max_batch_rows": 5000}
 
     @pytest.mark.parametrize(
         "limits",
-        [{"max_response_mib": 0}, {"max_response_mib": 1025}, {"max_response_mib": "64"}, {"max_response_mib": 1.5}, {"max_run_minutes": 0}, {"max_run_minutes": 10081}, {"max_seconds": 5}],
+        [{"max_response_mib": 0}, {"max_response_mib": 1025}, {"max_response_mib": "64"}, {"max_response_mib": 1.5}, {"run_time": {"kind": "minutes", "minutes": 0}}, {"run_time": {"kind": "minutes", "minutes": 10081}}, {"run_time": {"kind": "minutes", "minutes": 1.5}}, {"run_time": {"kind": "minutes"}}, {"run_time": {"kind": "unlimited", "minutes": 5}}, {"run_time": {"kind": "forever"}}, {"run_time": None}, {"run_time": 30}, {"max_run_minutes": None}, {"max_seconds": 5}],
     )
     def test_a_limit_out_of_range_or_unknown_is_refused(self, limits):
         with pytest.raises(cred.SettingsError):
             runconfig.from_envelope(envelope(payload=data(limits=limits)))
 
 
-    @pytest.mark.parametrize("limit", ["max_response_mib", "max_batch_rows", "max_run_minutes"])
+    @pytest.mark.parametrize("limit", ["max_response_mib", "max_batch_rows", "run_time"])
     def test_every_limit_must_be_stated(self, limit):
-        """No limit is taken from an absence: null states that a run has no time limit."""
+        """No limit is taken from an absence: "unlimited" is a stated choice, never a missing key or a null."""
         _, settings = runconfig.split(data())
         del settings["limits"][limit]
         with pytest.raises(cred.SettingsError):
             cred.credential_from(cred.connection_from_secret("anchore:a", cred.KIND, runconfig.split(data())[0]), settings)
 
-    def test_null_states_no_time_limit(self):
-        assert runconfig.from_envelope(envelope(payload=data(limits={"max_run_minutes": None}))).settings.max_run_minutes is None
+    def test_unlimited_states_no_time_limit(self):
+        assert runconfig.from_envelope(envelope(payload=data(limits={"run_time": {"kind": "unlimited"}}))).settings.max_run_minutes is None
+
+
+class TestDrawnByCore:
+    """req-anchore-limits-8: core's typed run-configuration form draws every setting, the time limit as a choice."""
+
+    @staticmethod
+    def choices(nodes):
+        from tap_cares.config_form import Choice, Group
+
+        for node in nodes:
+            if isinstance(node, Choice):
+                yield node
+            elif isinstance(node, Group):
+                yield from TestDrawnByCore.choices(node.nodes)
+
+    def test_the_form_draws_the_settings_and_carries_both_kinds_of_time_limit(self):
+        import copy
+        import json
+
+        from tap_cares.config_form import plan, uncovered
+
+        nodes = plan(cred.settings_schema())  # raises NotDrawable naming any field it cannot draw
+        (choice,) = self.choices(nodes)
+        assert (choice.path, choice.discriminator, [o.const for o in choice.options]) == (("limits", "run_time"), "kind", ["unlimited", "minutes"])
+        example = json.loads((cred.SETTINGS_SCHEMA_PATH.parent / "examples" / "anchore.settings.example.json").read_text(encoding="utf-8"))
+        limited = copy.deepcopy(example)
+        limited["limits"]["run_time"] = {"kind": "minutes", "minutes": 90}
+        assert uncovered(nodes, example) == [] and uncovered(nodes, limited) == []
 
 
 class TestResponseCap:
@@ -79,7 +107,7 @@ class TestResponseCap:
 @pytest.mark.django_db
 class TestRunTimeLimit:
     def test_past_the_limit_no_new_image_is_started_and_what_was_read_is_written(self, tmp_path, monkeypatch):
-        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_run_minutes": 1})
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}})
         # The clock is read once for the deadline, then once per image: 31 s in, then 62 s in.
         ticking(monkeypatch, 31)
         instance = two_images()
@@ -92,14 +120,14 @@ class TestRunTimeLimit:
         # The inventory steps that make further reads are not started, and say so.
         assert "1-minute limit" in not_read(run)["create:kubernetes"]
         assert not any("/kubernetes-" in str(call.url) for call in instance.transport.calls)
-        assert run.settings["limits"] == {"max_response_mib": 64, "max_run_minutes": 1, "max_batch_rows": 5000}
+        assert run.settings["limits"] == {"max_response_mib": 64, "run_time": {"kind": "minutes", "minutes": 1}, "max_batch_rows": 5000}
         # Anchore's record of an image comes from the list already read, so the image left unread still has one.
         from tap_plugin.anchore.models.image import AnchoreImage
 
         assert {image.image_digest for image in AnchoreImage.objects.all()} == {DIGEST, OTHER}
 
     def test_an_image_left_unread_keeps_its_findings_as_they_were(self, tmp_path, monkeypatch):
-        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_run_minutes": 1})
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}})
         instance = two_images()
         ticking(monkeypatch, 1)
         run_against(monkeypatch, instance)

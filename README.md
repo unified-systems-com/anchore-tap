@@ -33,6 +33,11 @@ instead of the collector's own diagnostic lists. Nothing changes in the envelope
 no migration. It also fixes v0.2.0's settings schema, which lacked the `$id` core requires, so core refused to
 create any configuration of `anchore:anchore`; upgrade before creating one.
 
+v0.3.0 changes one setting, and that change is breaking: `limits.max_run_minutes` becomes `limits.run_time`, a choice core's
+typed form can draw. Rewrite `"max_run_minutes": null` as `"run_time": {"kind": "unlimited"}`, and
+`"max_run_minutes": N` as `"run_time": {"kind": "minutes", "minutes": N}`. Settings still holding
+`max_run_minutes` are refused. The limit's values and what it does are unchanged.
+
 v0.2.0 moved to tap 0.6.1 and is breaking in three ways:
 
 - **Run configurations.** The envelope now holds only `base_url`, `scheme`, `ca_bundle` and the credential
@@ -95,7 +100,7 @@ Settings without it are refused. Every other setting is required too, except the
 | `inventory_max_age_hours` | How recently Anchore must have seen a record for it to count as running. 24 before run configurations. |
 | `limits.max_response_mib` | The largest response body read, in MiB, up to 1024; 64 before. A larger body is not read and is listed as not read. Raise it for very large SBOMs. |
 | `limits.max_batch_rows` | The most rows one batch of a run holds; 5000 before. A larger run is written as several batches, so one failed write does not lose the whole run. |
-| `limits.max_run_minutes` | How long a run may keep starting new image reads; null states no limit, as before. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
+| `limits.run_time` | How long a run may keep starting new image reads: `{"kind": "unlimited"}` states no limit, as before, and `{"kind": "minutes", "minutes": N}` sets one, 1 to 10080. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
 | `create.ecs` | True creates the `aws_core` ECS container, task, service and cluster nodes the grid lacks for the selected containers; false before. Read the spec's "Concerns to recognise in the field" first. |
 | `create.kubernetes` | Writes the Kubernetes cluster, namespace, node, pod and container objects behind the running containers in scope, into `computing_core`'s Kubernetes types; true before. |
 | `annotation_excluded_keys` | Annotation keys never stored, beside the ones `computing_core` refuses; an empty list excludes nothing more. |

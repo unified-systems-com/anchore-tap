@@ -78,7 +78,7 @@ class TestRuntimeImage:
 @pytest.mark.django_db
 class TestRunScopeFields:
     def test_a_run_holds_its_settings_and_counts(self):
-        settings = {"scope": {"running_only": True, "context_prefixes": ["prod/"]}, "inventory_max_age_hours": 24, "create": {"kubernetes": True, "ecs": False}, "limits": {"max_response_mib": 64, "max_run_minutes": None, "max_batch_rows": 5000}}
+        settings = {"scope": {"running_only": True, "context_prefixes": ["prod/"]}, "inventory_max_age_hours": 24, "create": {"kubernetes": True, "ecs": False}, "limits": {"max_response_mib": 64, "run_time": {"kind": "unlimited"}, "max_batch_rows": 5000}}
         run = _create(
             RUN,
             {
