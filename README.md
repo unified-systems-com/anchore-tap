@@ -30,7 +30,8 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 From v0.3.0 the plugin runs on tap 0.6.4 (`requires_tap >=0.6.4`). It reports each run through core's run report
 (below, "Running the collector"), so a run's outcome is read from the job's `status`, `conclusion` and `report`
 instead of the collector's own diagnostic lists. Nothing changes in the envelope or the settings, and there is
-no migration.
+no migration. It also fixes v0.2.0's settings schema, which lacked the `$id` core requires, so core refused to
+create any configuration of `anchore:anchore`; upgrade before creating one.
 
 v0.2.0 moved to tap 0.6.1 and is breaking in three ways:
 

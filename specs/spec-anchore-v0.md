@@ -157,6 +157,7 @@ At run start the collector resolves the envelope and validates it and the settin
 | req-anchore-run-configuration-4 | The Account Is Confirmed With Core | Implemented | After `GET /account` names the configured account, the run calls `confirm_account` with it before any batch; core's refusal ends the run with nothing written. | `tests/test_collector_run.py` |
 | req-anchore-run-configuration-5 | The Run Records Its Configuration | Implemented | The scan run's `settings` carry the configuration's entity id and version beside the settings as applied. | `tests/test_collector_run.py` |
 | req-anchore-run-configuration-6 | Self-Test Reads The Configuration | Implemented | `self_test(config)` passes when the envelope resolves and the envelope and settings validate, and reports `NOT_CONFIGURED` otherwise; it makes no request. | `tests/test_collector_run.py` |
+| req-anchore-run-configuration-7 | Core Accepts The Declaration | Implemented | The settings schema carries an `$id` and a top-level `object` type, so core's `create_run_configuration` accepts a configuration of `anchore:anchore`, and a run fired through core's `run_collection` with it closes the job with the report the collector wrote. | `tests/test_collector_run.py::TestThroughCore` |
 
 ### Run Report
 ----

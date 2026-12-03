@@ -526,3 +526,61 @@ class TestRunReport:
         done = sealed_after(monkeypatch, Instance(), runconfig.config("missing", settings=runconfig.split(data())[1]))
         assert (done.status, done.conclusion_reason) == ("failed", "error") and done.report["scopes_declared"] == "undeclared"
         assert "NOT_CONFIGURED" in done.report["counts"]["diagnostics"]["error"]["by_code"]
+
+
+def fired_through_core(monkeypatch, instance: Instance):
+    """Fire the registered collector the way the scheduler does: core builds the context, runs, seals and closes.
+
+    The configuration is created through core's service, so its settings schema is checked by core as in
+    production, and the envelope is registered with core, which resolves and validates it at run start
+    (req-tap-cares-runconfig-credential-2).
+    """
+    from pathlib import Path
+
+    from tap_auth.actors import BOOTLOADER, SCHEDULER, acting_as, get_builtin_actor
+    from tap_cares.models import Collector
+    from tap_cares.registry import reconcile_collector_nodes
+    from tap_cares.secrets.models import Secret, SecretRef
+    from tap_cares.secrets.registry import secret_registry
+    from tap_cares.services import run_collection
+    from tap_cares.services.run_configuration import create_run_configuration
+    from tap_grid.caller_context import CallerContext
+
+    monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
+    reconcile_collector_nodes()
+    collector = Collector.objects.get(collector_registry="anchore:anchore")
+    config = runconfig.config()
+    scope, key = config.secret_ref.split(":", 1)
+    kind, data, _ = runconfig.envelope(key)
+    saved = secret_registry.all()
+    secret_registry.register(key, Secret(SecretRef(scope=scope, key=key), kind, "test", data, {}, Path("/dev/null")), scope=scope)
+    try:
+        with acting_as(get_builtin_actor(BOOTLOADER)):
+            configuration = create_run_configuration(component="anchore:anchore", name="demo", settings=config.settings, secret_ref=config.secret_ref)
+        with acting_as(get_builtin_actor(SCHEDULER)):
+            job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="test")
+    finally:
+        secret_registry._reset_for_testing(saved)
+    job.refresh_from_db()
+    return job
+
+
+@pytest.mark.django_db
+class TestThroughCore:
+    """req-anchore-run-report: the report core persists on the job when it fires the collector itself."""
+
+    def test_a_full_read_closes_the_job_complete_with_one_complete_account_scope(self, secrets, monkeypatch):
+        job = fired_through_core(monkeypatch, Instance())
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.report
+        assert [(s["kind"], s["key"], s["status"]) for s in job.report["scopes"]] == [("account", "acct", "complete")]
+        assert len(findings()) == 2
+
+    def test_an_image_not_read_closes_the_job_partial_and_keeps_what_was_read(self, secrets, monkeypatch):
+        instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": OTHER, "analysis_status": "analyzed"}])
+        instance.vulns[OTHER] = [vuln("CVE-2024-0009")]
+        instance.failing.add(DIGEST)
+        job = fired_through_core(monkeypatch, instance)
+        assert (job.status, job.conclusion) == ("complete", "partial"), job.report
+        (scope,) = job.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("partial", "image_not_read")
+        assert {f.vulnerability_id for f in findings().values()} == {"CVE-2024-0009"}
