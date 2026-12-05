@@ -79,7 +79,9 @@ From the same `Answers` section, every line that begins `metadata`:
     - metadata <type>: decoded 'metadata' {...}
     - metadata <type>: source-repository label keys present: [...]
 
-These lines carry key names and nesting only (`"str"`, `"int"`, `"list of N"` in place of every value), never
+Before sending them, read every key name in them. Key names come from the instance's metadata, and a
+label's name is chosen by whoever built the image: replace any key name that looks like it carries a secret,
+a customer name or an internal identifier with `<redacted>`, and say you did. These lines carry key names and nesting only (`"str"`, `"int"`, `"list of N"` in place of every value), never
 a value. A Dockerfile type is listed but never fetched; its row in the request table reads `not read` with
 `retrieved file content is not read`, which is correct. Also send the request-table rows whose step is
 `metadata`.
