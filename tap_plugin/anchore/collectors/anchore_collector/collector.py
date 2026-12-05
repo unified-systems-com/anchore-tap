@@ -434,12 +434,25 @@ class AnchoreCollector(CollectorBase):
             self._report.scope_done(account, "complete")
 
     def _snapshot(self, out: _Scanner) -> dict[str, Any]:
-        """What the scanner has marked as staged, before an image: restored if that image's write is refused."""
-        return {f.name: copy.copy(getattr(out, f.name)) for f in dataclass_fields(out) if isinstance(getattr(out, f.name), (set, dict))}
+        """The scanner's staging state and counters before an image: restored if that image's write is refused.
+
+        Sets, dicts and counters are copied. ``staged_hosts`` is copied one level deeper, because an image
+        changes a host it did not stage by replacing the wrapper's node and growing its ``has`` set in
+        place; the node objects themselves are kept, so a node an earlier write sent is still known as sent.
+        """
+        held: dict[str, Any] = {}
+        for f in dataclass_fields(out):
+            value = getattr(out, f.name)
+            if isinstance(value, (set, dict)):
+                held[f.name] = copy.copy(value)
+            elif isinstance(value, int):
+                held[f.name] = value
+        held["staged_hosts"] = {digest: {"node": wrapper["node"], "has": set(wrapper["has"])} for digest, wrapper in out.staged_hosts.items()}
+        return held
 
     @staticmethod
     def _restore(out: _Scanner, held: dict[str, Any]) -> None:
-        """Forget what a refused write staged, so a later image stages its shared records again rather than pointing at nothing."""
+        """Forget what a refused write staged and counted, so a later image stages its shared records again rather than pointing at nothing, and the run record does not count what did not land."""
         for name, value in held.items():
             setattr(out, name, value)
 
@@ -477,22 +490,35 @@ class AnchoreCollector(CollectorBase):
         batches, unsplit = batching.split(nodes, edges, self._max_rows, store.natural_key_of)
         if unsplit is not None:
             self._report.warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The write for {label} held {len(nodes) + len(edges)} row(s) and was written as one batch, over the limit of {self._max_rows}: {unsplit}.")
-        result = self._ctx.submit_grift(self._document(batches, label), on_rejection="return")
+        document = self._document(batches, label)
+        result = self._ctx.submit_grift(document, on_rejection="return")
         if getattr(result, "errors", None):
+            # A split write can land some batches before one is refused (req-anchore-limits-7): the nodes of
+            # those batches are on the grid, so they are known as landed, and the report says how many landed.
+            imported = {str(batch.batch_entity_id) for batch in getattr(result, "imported_batches", [])}
+            landed = [part for part in document["batches"] if part["batch_entity"]["entity_id"] in imported]
+            for part in landed:
+                self._landed_nodes(part["nodes"])
             first = result.errors[0]
-            return self._refuse(label, unit, str(first.get("message", first) if isinstance(first, dict) else first)[:300])
+            why = str(first.get("message", first) if isinstance(first, dict) else first)[:300]
+            if landed:
+                why = f"{len(landed)} of {len(batches)} batch(es) landed before the refusal; {why}"
+            return self._refuse(label, unit, why)
         self._writes += 1
         self._batches += len(batches)
+        self._landed_nodes(nodes)
+        return True
+
+    def _landed_nodes(self, nodes: list[dict[str, Any]]) -> None:
         for node in nodes:
             ref, key = node.get("entity", {}).get("ref"), store.natural_key_of(node)
             if isinstance(ref, str) and key is not None:
                 self._landed[ref] = dict(key)
             self._sent.add(id(node))
-        return True
 
     def _refuse(self, label: str, unit: str, why: str) -> bool:
         self._refused.append(unit)
-        self._shortfall(_SITE_WRITE_REFUSED, "WRITE_REFUSED", f"The write for {label} was refused ({why}); what it held was not written, and nothing it would have resolved or withdrawn was.", message_data={"unit": unit, "reason": why})
+        self._shortfall(_SITE_WRITE_REFUSED, "WRITE_REFUSED", f"The write for {label} was refused ({why}); what it held was not written, apart from any batch the reason says landed, and it is counted as not read.", message_data={"unit": unit, "reason": why})
         return False
 
     def _shortfall(self, site: str, message_code: str, message: str, *, message_data: dict[str, Any] | None = None) -> None:
@@ -608,10 +634,14 @@ class AnchoreCollector(CollectorBase):
         for index, digest in enumerate(plan.digests):
             # One write per image, as soon as it is read (req-anchore-limits-9): what the image staged,
             # and the shared records it was first to name, land before the next image is read.
-            held = self._snapshot(out)
+            held, read_before = self._snapshot(out), len(read)
             self._image(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, settings, deadline, chosen[digest], index, digest, tally)
             if not self._flush(out, f"image {index + 1} of {len(plan.digests)}", f"image:{digest}"):
+                # What the image read did not land, so the run record lists it as not read, not as read.
                 self._restore(out, held)
+                del read[read_before:]
+                out.images_not_read += 1
+                not_read.append({"scope": f"image:{digest}", "reason": "read, but its write was refused; its findings were left as they were"})
         self._runtime_images(credential, running, out, tag, shared, plan.analyzed_for)
         # The two steps below make further reads; past the limit they are not started (req-anchore-limits-4).
         out_of_time = deadline is not None and _monotonic() >= deadline

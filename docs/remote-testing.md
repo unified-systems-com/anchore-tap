@@ -16,8 +16,12 @@ Each check ends with exactly what to send back. Send that and nothing else.
 
 Read these before running anything. They are not optional.
 
-1. **Read-only.** Every command here makes GET requests only, through the plugin's read-only client. Do not
-   call any Anchore endpoint by hand, and do not use any other tool against the instance.
+1. **Anchore is only read; TAP is written only where a step says so.** Every request to the Anchore instance
+   is a GET through the plugin's read-only client; do not call any Anchore endpoint by hand, and do not use
+   any other tool against the instance. A10, A7 and A6 step 1 write nothing anywhere. **A6 steps 2 and 3 do
+   write to TAP**: step 2 creates a run configuration and step 3 runs a collection that writes Anchore's data
+   to the grid, both under TAP's built-in system actors. An agent runs those two steps only after the
+   operator has said yes to them in so many words, on that host, for that run.
 2. **Never send a secret.** Never paste, print, log or send the credential, the envelope file, or anything
    from the secrets directory. Do not `cat` the envelope. If an output line contains anything that looks
    like a credential, stop and report only that it happened.
@@ -102,14 +106,18 @@ operator's edit; an agent should report the key names it found and wait.
 
 Send back: the list of key names printed (names only).
 
-### Step 2: create one run configuration
+### Step 2: create one run configuration (writes to TAP; operator's go required)
+
+This step changes TAP: it creates a run configuration. Ask the operator before running it, and prefer the
+operator doing it in the web UI.
 
 The settings are the settings file from "Before you start", with any values the operator moved out of the
 envelope copied in. `limits.run_time` must be `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`.
 Any secret-bearing annotation keys go in `annotation_excluded_keys`.
 
-Either use the TAP web UI's run-configuration form for the `anchore:anchore` component (it draws every
-setting), or run this in `python manage.py shell` on the TAP host:
+The operator uses the TAP web UI's run-configuration form for the `anchore:anchore` component (it draws
+every setting). Only if the operator asks for the shell instead, run this in `python manage.py shell` on the
+TAP host. It acts as TAP's bootloader actor, the same identity a boot profile uses to create configurations:
 
     import json
     from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
@@ -122,9 +130,12 @@ setting), or run this in `python manage.py shell` on the TAP host:
 Send back: whether the configuration was created, and if it was refused, the refusal message with any
 account name replaced by `<redacted>`.
 
-### Step 3: run one collection and read its report
+### Step 3: run one collection and read its report (writes to TAP; operator's go required)
 
-In `python manage.py shell`:
+This step writes Anchore's data to the grid. Ask the operator before running it. The operator may instead
+start the run from the web UI and give you the job; then run only the `print` lines below against it.
+
+In `python manage.py shell`, acting as TAP's scheduler actor, the identity a scheduled run uses:
 
     from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
     from tap_cares.models import Collector, RunConfiguration

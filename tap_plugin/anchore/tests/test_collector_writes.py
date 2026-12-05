@@ -101,6 +101,56 @@ class TestARefusedWrite:
 
 
 @pytest.mark.django_db
+class TestARefusalIsUndone:
+    """Review round 1 on PR 104: what a refused write staged and counted is forgotten, nested state included."""
+
+    def test_the_run_record_counts_the_refused_image_as_not_read(self, tmp_path, monkeypatch):
+        configure(tmp_path, monkeypatch, {"running_only": False})
+        watch_writes(monkeypatch, refuse={1})
+        run_against(monkeypatch, two_images())
+        run = AnchoreScanRun.objects.get()
+        assert f"image:{DIGEST}" not in run.scopes_read and f"image:{OTHER}" in run.scopes_read
+        assert any(entry["scope"] == f"image:{DIGEST}" and "refused" in entry["reason"] for entry in run.scopes_not_read)
+
+    def test_a_host_the_refused_image_changed_is_restored_to_what_landed(self):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector, _Scanner
+
+        collector, out = object.__new__(AnchoreCollector), _Scanner()
+        node = {"entity": {"ref": "h"}, "node": {"name": None}}
+        collector._sent = {id(node)}
+        out.staged_hosts["d"] = {"node": node, "has": set()}
+        held = collector._snapshot(out)
+        wrapper = out.staged_hosts["d"]
+        wrapper["node"] = collector._restage(out, wrapper["node"], "h:again")
+        wrapper["has"].add("name")
+        collector._restore(out, held)
+        assert out.staged_hosts["d"]["node"] is node and out.staged_hosts["d"]["has"] == set()
+
+    def test_a_split_write_that_partly_lands_says_so_and_keeps_what_landed(self, tmp_path, monkeypatch):
+        """The first batch of the image's write lands, the rest is refused: its nodes are known as landed."""
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
+        server = Instance(vulns=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")])
+        components = [{"type": "library", "name": f"lib{i}", "version": "1.0", "purl": f"pkg:deb/debian/lib{i}@1.0"} for i in range(120)]
+        server.sboms[(DIGEST, "cyclonedx-json")] = {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79", "version": 1, "metadata": {"timestamp": "2026-11-03T10:00:00Z"}, "components": components}
+        real = CollectionContext.submit_grift
+        calls: list[int] = []
+
+        def first_batch_only(self, document, **kwargs):
+            calls.append(len(document["batches"]))
+            if len(calls) == 1:
+                landed = real(self, {**document, "batches": document["batches"][:1]}, **kwargs)
+                return SimpleNamespace(errors=[{"message": "refused by the test"}], imported_batches=landed.imported_batches, skipped_batches=[])
+            return real(self, document, **kwargs)
+
+        monkeypatch.setattr(CollectionContext, "submit_grift", first_batch_only)
+        ctx = run_against(monkeypatch, server)
+        assert calls[0] >= 3, "the image's write was split"
+        (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
+        assert refused["message_data"]["reason"].startswith(f"1 of {calls[0]} batch(es) landed")
+        assert AnchoreScanRun.objects.count() == 1, "the closing write lands"
+
+
+@pytest.mark.django_db
 class TestAStopMidRun:
     def test_what_was_written_before_the_stop_stays_and_the_report_says_so(self, tmp_path, monkeypatch):
         from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollectorError
