@@ -46,7 +46,7 @@ def watch_writes(monkeypatch, refuse: set[int] = frozenset()) -> list[str]:
     def spy(self, document, **kwargs):
         names.append(document["batches"][0]["batch_node"]["name"])
         if len(names) in refuse:
-            return SimpleNamespace(errors=[{"message": "refused by the test"}], imported_batches=[], skipped_batches=[])
+            return SimpleNamespace(errors=[{"code": "test_refusal", "phase": "validation", "path": "batches[0]", "message": "secret-canary"}], imported_batches=[], skipped_batches=[])
         return real(self, document, **kwargs)
 
     monkeypatch.setattr(CollectionContext, "submit_grift", spy)
@@ -90,6 +90,8 @@ class TestARefusedWrite:
         assert AnchoreScanRun.objects.count() == 1, "the closing write still lands"
         (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
         assert refused["message_data"]["unit"] == f"image:{DIGEST}"
+        assert "code test_refusal, phase validation, path batches[0]" in refused["message_data"]["reason"]
+        assert "secret-canary" not in str(ctx.report.entries("warn")), "the importer's message never reaches the report"
 
     def test_a_refused_inventory_write_does_not_take_the_run_record_with_it(self, tmp_path, monkeypatch):
         configure(tmp_path, monkeypatch, {"running_only": False})
@@ -98,7 +100,9 @@ class TestARefusedWrite:
         server.inventory = [item("prod/default", DIGEST)]
         ctx = run_against(monkeypatch, server)
         assert names[2:] == ["Anchore collection: running inventory", "Anchore collection: run record"]
-        assert AnchoreScanRun.objects.count() == 1
+        run = AnchoreScanRun.objects.get()
+        assert "source:inventories" not in run.scopes_read
+        assert any(entry["scope"] == "inventory" and "refused" in entry["reason"] for entry in run.scopes_not_read)
         (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
         assert refused["message_data"]["unit"] == "inventory"
 
@@ -139,7 +143,7 @@ class TestARefusalIsUndone:
 
         collector, out = object.__new__(AnchoreCollector), _Scanner()
         node = {"entity": {"ref": "h"}, "node": {"name": None}}
-        collector._sent = {id(node)}
+        collector._sent = {"h"}
         out.staged_hosts["d"] = {"node": node, "has": set()}
         held = collector._snapshot(out)
         wrapper = out.staged_hosts["d"]
@@ -161,7 +165,7 @@ class TestARefusalIsUndone:
             calls.append(len(document["batches"]))
             if len(calls) == 1:
                 landed = real(self, {**document, "batches": document["batches"][:1]}, **kwargs)
-                return SimpleNamespace(errors=[{"message": "refused by the test"}], imported_batches=landed.imported_batches, skipped_batches=[])
+                return SimpleNamespace(errors=[{"code": "test_refusal", "message": "secret-canary"}], imported_batches=landed.imported_batches, skipped_batches=[])
             return real(self, document, **kwargs)
 
         monkeypatch.setattr(CollectionContext, "submit_grift", first_batch_only)
@@ -169,6 +173,8 @@ class TestARefusalIsUndone:
         assert calls[0] >= 3, "the image's write was split"
         (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
         assert refused["message_data"]["reason"].startswith(f"1 of {calls[0]} batch(es) landed")
+        (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "WRITES"]
+        assert told["message_data"]["batches"] == 2, "the batch that landed and the run record's"
         assert AnchoreScanRun.objects.count() == 1, "the closing write lands"
 
 

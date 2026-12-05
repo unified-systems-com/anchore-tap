@@ -276,6 +276,14 @@ class _Shared:
         self.tag_edges |= scanner.tag_edges
 
 
+def _issue_summary(issue: Any) -> str:
+    """An importer issue by its code, phase, path and type: never its message, which can quote a refused value."""
+    def get(name: str) -> Any:
+        return issue.get(name) if isinstance(issue, dict) else getattr(issue, name, None)
+
+    return ", ".join(f"{name} {get(name)}" for name in ("code", "phase", "path", "entity_type") if get(name)) or "with no code"
+
+
 #: The clock the run time limit is measured on; a test replaces it.
 _monotonic = time.monotonic
 
@@ -393,11 +401,12 @@ class AnchoreCollector(CollectorBase):
         self._declared = store.declared_dimensions(scopes.ALL)
         self._stamped: dict[str, int] = dict.fromkeys(sorted(scopes.ALL), 0)
         self._landed: dict[str, dict[str, Any]] = {}
-        self._sent: set[int] = set()
+        self._sent: set[str] = set()
         self._writes = 0
         self._batches = 0
         self._refused: list[str] = []
         self._max_rows = credential.settings.max_batch_rows
+        self._inventory_held: tuple[dict[str, Any], list[str]] | None = None
         try:
             scanner = self._scan(credential, "s0", shared)
         except _ScannerSkipped as exc:
@@ -462,8 +471,9 @@ class AnchoreCollector(CollectorBase):
         A GRIFT node under an existing key replaces the row, so the copy carries every field the first
         write did plus the change, never the change alone.
         """
-        # Outside a run (a unit test calling a staging step directly) nothing has been sent.
-        if id(node) not in getattr(self, "_sent", ()):
+        # Outside a run (a unit test calling a staging step directly) nothing has been sent. Sent nodes are
+        # known by their ref, unique in a run, never by object identity, which Python reuses once freed.
+        if node.get("entity", {}).get("ref") not in getattr(self, "_sent", ()):
             return node
         again = copy.deepcopy(node)
         again["entity"]["ref"] = ref
@@ -499,9 +509,10 @@ class AnchoreCollector(CollectorBase):
             landed = [part for part in document["batches"] if part["batch_entity"]["entity_id"] in imported]
             for part in landed:
                 self._landed_nodes(part["nodes"])
-            first = result.errors[0]
-            why = str(first.get("message", first) if isinstance(first, dict) else first)[:300]
+            # The importer's own message can quote a refused value, so only its structural fields are reported.
+            why = f"{len(result.errors)} issue(s), first {_issue_summary(result.errors[0])}"
             if landed:
+                self._batches += len(landed)
                 why = f"{len(landed)} of {len(batches)} batch(es) landed before the refusal; {why}"
             return self._refuse(label, unit, why)
         self._writes += 1
@@ -514,7 +525,8 @@ class AnchoreCollector(CollectorBase):
             ref, key = node.get("entity", {}).get("ref"), store.natural_key_of(node)
             if isinstance(ref, str) and key is not None:
                 self._landed[ref] = dict(key)
-            self._sent.add(id(node))
+            if isinstance(ref, str):
+                self._sent.add(ref)
 
     def _refuse(self, label: str, unit: str, why: str) -> bool:
         self._refused.append(unit)
@@ -572,7 +584,12 @@ class AnchoreCollector(CollectorBase):
 
         # The running inventory is its own write: it links to image hosts the image writes landed, and a
         # refusal of it must not take the run record with it (req-anchore-limits-9).
-        self._flush(out, "running inventory", "inventory")
+        if not self._flush(out, "running inventory", "inventory") and self._inventory_held is not None:
+            # The inventory did not land: its counts are taken back and its reads are listed as not read.
+            held, scopes_read = self._inventory_held
+            self._restore(out, held)
+            read[:] = [scope for scope in read if scope not in set(scopes_read)]
+            not_read.append({"scope": "inventory", "reason": "read, but its write was refused; the running records were left as they were"})
         finished = datetime.now(UTC)
         scanner_ref, run_ref = f"{tag}:scanner", f"{tag}:run"
         out.nodes.insert(0, decompose.scanner_node(scanner_ref, canonical_root(credential.base_url), credential.account, credential.scanner_key, probe.reported_version))
@@ -645,6 +662,8 @@ class AnchoreCollector(CollectorBase):
                 del read[read_before:]
                 out.images_not_read += 1
                 not_read.append({"scope": f"image:{digest}", "reason": "read, but its write was refused; its findings were left as they were"})
+        # Everything after this point is the running inventory's write; held so a refusal of it can be undone.
+        self._inventory_held = (self._snapshot(out), inventory_read)
         self._runtime_images(credential, running, out, tag, shared, plan.analyzed_for)
         # The two steps below make further reads; past the limit they are not started (req-anchore-limits-4).
         out_of_time = deadline is not None and _monotonic() >= deadline
