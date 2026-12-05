@@ -23,7 +23,7 @@ from tap_plugin.anchore.tests.test_collector_run import (  # noqa: F401 — no_s
     secrets,
     vuln,
 )
-from tap_plugin.anchore.tests.test_collector_scope import configure
+from tap_plugin.anchore.tests.test_collector_scope import configure, item
 from tap_plugin.compliance_core.models.compliance_vulnerability import ComplianceVulnerability
 
 from tap_cares.run_context import CollectionContext
@@ -59,7 +59,8 @@ class TestOneWritePerImage:
         configure(tmp_path, monkeypatch, {"running_only": False})
         names = watch_writes(monkeypatch)
         ctx = run_against(monkeypatch, two_images())
-        assert names == ["Anchore collection: image 1 of 2", "Anchore collection: image 2 of 2", "Anchore collection: inventory and run record"]
+        # No inventory was reported, so there is no inventory write.
+        assert names == ["Anchore collection: image 1 of 2", "Anchore collection: image 2 of 2", "Anchore collection: run record"]
         assert set(findings()) == {("CVE-2024-0001", DIGEST), ("CVE-2024-0002", OTHER)}
         (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "WRITES"]
         assert told["message_data"]["documents"] == 3 and told["message_data"]["refused"] == 0
@@ -89,6 +90,27 @@ class TestARefusedWrite:
         assert AnchoreScanRun.objects.count() == 1, "the closing write still lands"
         (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
         assert refused["message_data"]["unit"] == f"image:{DIGEST}"
+
+    def test_a_refused_inventory_write_does_not_take_the_run_record_with_it(self, tmp_path, monkeypatch):
+        configure(tmp_path, monkeypatch, {"running_only": False})
+        names = watch_writes(monkeypatch, refuse={3})
+        server = two_images()
+        server.inventory = [item("prod/default", DIGEST)]
+        ctx = run_against(monkeypatch, server)
+        assert names[2:] == ["Anchore collection: running inventory", "Anchore collection: run record"]
+        assert AnchoreScanRun.objects.count() == 1
+        (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
+        assert refused["message_data"]["unit"] == "inventory"
+
+    def test_a_refused_run_record_is_reported_and_the_images_stay(self, tmp_path, monkeypatch):
+        configure(tmp_path, monkeypatch, {"running_only": False})
+        watch_writes(monkeypatch, refuse={3})
+        ctx = run_against(monkeypatch, two_images())
+        assert AnchoreScanRun.objects.count() == 0
+        assert set(findings()) == {("CVE-2024-0001", DIGEST), ("CVE-2024-0002", OTHER)}
+        (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
+        assert refused["message_data"]["unit"] == "run"
+
 
     def test_a_shared_record_it_held_is_staged_again_by_the_next_image(self, tmp_path, monkeypatch):
         """The refused write held the vulnerability record; the next image must not point at a record that never landed."""
@@ -174,7 +196,10 @@ class TestTheFieldTestReadsWork:
         from tap_cares.models import RunConfiguration
 
         job = fired_through_core(monkeypatch, Instance())
-        assert RunConfiguration.objects.get(entity_id=RunConfiguration.objects.get().entity_id)
+        from tap_cares.models import CollectionJob
+
+        configuration = RunConfiguration.objects.get(name="demo")
+        assert CollectionJob.objects.filter(run_configuration_id=configuration.entity_id).order_by("-started_at").first() == job
         assert [scope["status"] for scope in job.report["scopes"]] == ["complete"]
         assert "WRITES" in job.report["counts"]["diagnostics"]["info"]["by_code"]
         assert "images_read" in job.report["counts"]["component"]

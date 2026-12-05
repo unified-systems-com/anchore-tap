@@ -28,8 +28,8 @@ With ``create.kubernetes``, the Kubernetes objects behind the running containers
 are written into computing_core's Kubernetes types: cluster, namespace, node (with its host row),
 pod and container, and the edges between them (req-anchore-inventory-kubernetes).
 
-Each image is written as soon as it is read, one GRIFT write per image, and the run ends with one write
-of the inventory, the scanner and the run record (req-anchore-limits-9). Each image's VEX annotations
+Each image is written as soon as it is read, one GRIFT write per image, and the run ends with a write of
+the running inventory, then one of the scanner and the run record (req-anchore-limits-9). Each image's VEX annotations
 are read and written with it (req-anchore-vex). Not in this slice: application reads.
 
 Spec: specs/spec-anchore-v0.md (req-anchore-findings, -probe, -selftest, -states, -scope, -inventory).
@@ -570,6 +570,9 @@ class AnchoreCollector(CollectorBase):
 
             self._images(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, started, deadline)
 
+        # The running inventory is its own write: it links to image hosts the image writes landed, and a
+        # refusal of it must not take the run record with it (req-anchore-limits-9).
+        self._flush(out, "running inventory", "inventory")
         finished = datetime.now(UTC)
         scanner_ref, run_ref = f"{tag}:scanner", f"{tag}:run"
         out.nodes.insert(0, decompose.scanner_node(scanner_ref, canonical_root(credential.base_url), credential.account, credential.scanner_key, probe.reported_version))
@@ -582,9 +585,9 @@ class AnchoreCollector(CollectorBase):
             **out.run_fields,
         ))
         out.edges.append(decompose.edge(f"{tag}:run-of", "RUN_OF_SCANNER__anchore", run_ref, scanner_ref))
-        # The last write: the running inventory (it links to image hosts the image writes landed), the
-        # scanner and the run record, which only now knows what the run read (req-anchore-limits-9).
-        self._flush(out, "inventory and run record", "run")
+        # The last write: the scanner and the run record, which only now knows what the run read. If it is
+        # refused the run has no record on the grid: the report says so and the scope ends partial.
+        self._flush(out, "run record", "run")
         return out
 
     def _images(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None = None) -> None:
@@ -1565,7 +1568,7 @@ class AnchoreCollector(CollectorBase):
 
     @staticmethod
     def _document(batches: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]], label: str) -> dict[str, Any]:
-        """One GRIFT document for one write of the run (an image, or the inventory and run record): its batches in the order they are applied.
+        """One GRIFT document for one write of the run (an image, the running inventory, or the run record): its batches in the order they are applied.
 
         Every node leaves through here, whichever function built it, so this is where the instance
         scope is checked (req-anchore-dimensions-2): a node of this plugin's own types must carry

@@ -133,7 +133,7 @@ class TestARun:
         server.sboms[(DIGEST, "cyclonedx-json")] = {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79", "version": 1, "metadata": {"timestamp": "2026-11-03T10:00:00Z"}, "components": components}
         ctx = run_against(monkeypatch, server)
         (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "WRITES"]
-        # One image and the closing write; the image's write alone is over the limit, so it is split.
+        # One image and the run record (no inventory reported); the image's write alone is over the limit, so it is split.
         assert told["message_data"]["documents"] == 2 and told["message_data"]["batches"] >= 3 and told["message_data"]["max_rows"] == 100
         # Everything is there, and the edges that crossed batches found their ends.
         assert Package.objects.count() == 120

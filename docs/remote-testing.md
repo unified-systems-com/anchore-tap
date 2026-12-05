@@ -16,12 +16,11 @@ Each check ends with exactly what to send back. Send that and nothing else.
 
 Read these before running anything. They are not optional.
 
-1. **Anchore is only read; TAP is written only where a step says so.** Every request to the Anchore instance
-   is a GET through the plugin's read-only client; do not call any Anchore endpoint by hand, and do not use
-   any other tool against the instance. A10, A7 and A6 step 1 write nothing anywhere. **A6 steps 2 and 3 do
-   write to TAP**: step 2 creates a run configuration and step 3 runs a collection that writes Anchore's data
-   to the grid, both under TAP's built-in system actors. An agent runs those two steps only after the
-   operator has said yes to them in so many words, on that host, for that run.
+1. **The agent only reads.** Every request to the Anchore instance is a GET through the plugin's read-only
+   client; do not call any Anchore endpoint by hand, and do not use any other tool against the instance.
+   Nothing the agent runs here writes to TAP. The two steps that do (A6 steps 2 and 3: creating a run
+   configuration and starting a run) are the operator's, done in the web UI; the agent only prepares their
+   inputs and reads the result afterwards.
 2. **Never send a secret.** Never paste, print, log or send the credential, the envelope file, or anything
    from the secrets directory. Do not `cat` the envelope. If an output line contains anything that looks
    like a credential, stop and report only that it happened.
@@ -106,47 +105,32 @@ operator's edit; an agent should report the key names it found and wait.
 
 Send back: the list of key names printed (names only).
 
-### Step 2: create one run configuration (writes to TAP; operator's go required)
+### Step 2: the operator creates one run configuration (in the web UI)
 
-This step changes TAP: it creates a run configuration. Ask the operator before running it, and prefer the
-operator doing it in the web UI.
+This step changes TAP, so the operator does it, not the agent. In the TAP web UI, the operator opens the
+run-configuration form for the `anchore:anchore` component (the form draws every setting) and creates one
+configuration:
 
-The settings are the settings file from "Before you start", with any values the operator moved out of the
-envelope copied in. `limits.run_time` must be `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`.
-Any secret-bearing annotation keys go in `annotation_excluded_keys`.
+- secret: the envelope's key from step 1;
+- settings: the settings file from "Before you start", with any values moved out of the envelope copied in.
+  `limits.run_time` is `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`, and any
+  secret-bearing annotation keys go in `annotation_excluded_keys`.
 
-The operator uses the TAP web UI's run-configuration form for the `anchore:anchore` component (it draws
-every setting). Only if the operator asks for the shell instead, run this in `python manage.py shell` on the
-TAP host. It acts as TAP's bootloader actor, the same identity a boot profile uses to create configurations:
+The agent's part is to give the operator those two inputs and record whether the form accepted them.
 
-    import json
-    from tap_auth.actors import BOOTLOADER, acting_as, get_builtin_actor
-    from tap_cares.services.run_configuration import create_run_configuration
-    settings = json.load(open("<settings file>"))
-    with acting_as(get_builtin_actor(BOOTLOADER)):
-        configuration = create_run_configuration(component="anchore:anchore", name="anchore field test", settings=settings, secret_ref="anchore:<key>")
-    print(configuration.entity_id)
-
-Send back: whether the configuration was created, and if it was refused, the refusal message with any
+Send back: whether the configuration was created, and if the form refused it, the refusal message with any
 account name replaced by `<redacted>`.
 
-### Step 3: run one collection and read its report (writes to TAP; operator's go required)
+### Step 3: the operator starts one run; the agent reads its report
 
-This step writes Anchore's data to the grid. Ask the operator before running it. The operator may instead
-start the run from the web UI and give you the job; then run only the `print` lines below against it.
+Starting a run writes Anchore's data to the grid, so the operator starts it, from the web UI (a manual run
+of the configuration created in step 2). When it has finished, the agent reads the job's report. This
+reads TAP and writes nothing. In `python manage.py shell` on the TAP host:
 
-In `python manage.py shell`, acting as TAP's scheduler actor, the identity a scheduled run uses:
-
-    from tap_auth.actors import SCHEDULER, acting_as, get_builtin_actor
-    from tap_cares.models import Collector, RunConfiguration
-    from tap_cares.services import run_collection
-    from tap_grid.caller_context import CallerContext
-    collector = Collector.objects.get(collector_registry="anchore:anchore")
-    configuration = RunConfiguration.objects.get(entity_id="<the id printed in step 2>")
-    with acting_as(get_builtin_actor(SCHEDULER)):
-        job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="field-test")
-    job.refresh_from_db()
-    print(job.status, job.conclusion)
+    from tap_cares.models import CollectionJob, RunConfiguration
+    configuration = RunConfiguration.objects.get(name="<the configuration's name from step 2>")
+    job = CollectionJob.objects.filter(run_configuration_id=configuration.entity_id).order_by("-started_at").first()
+    print(job.status, job.conclusion, job.started_at, job.finished_at)
     for scope in job.report["scopes"]:
         print(scope["status"], scope.get("reason"), scope.get("message"))
     for level, counted in job.report["counts"]["diagnostics"].items():
@@ -163,7 +147,7 @@ Send back:
   `IMAGE_NOT_READ`, `WRITE_REFUSED`, `SELFTEST_DIFFERENCE`, `VEX_ANNOTATIONS`);
 - the component counts line as printed (findings, resolved, images read and not read, SBOMs, running image
   records, ECS links);
-- the wall-clock time the run took.
+- the run's start and finish times, as printed.
 
 What the maintainers learn: that the run-configuration move works on a real instance, how long a real run
 takes, whether any write is refused, and which reads came back partial. This run is also what sizes any

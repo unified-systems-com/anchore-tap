@@ -34,8 +34,8 @@ header question (A10), what image metadata holds (A7) and the run-configuration 
 ## Upgrading to tap 0.6
 
 Writes per image: a run now writes each image as soon as it is read, one GRIFT write per image, and ends
-with one write of the inventory, the scanner and the run record. Nothing changes in the envelope or the
-settings. A run's batches are named `Anchore collection: image N of M` and `... inventory and run record`, and
+with a write of the running inventory (when there is one), then one of the scanner and the run record. Nothing changes in the envelope or the
+settings. A run's batches are named `Anchore collection: image N of M` and `... running inventory` and `... run record`, and
 their `description_json` format is `tap.anchore.collection-v1` (`{"write": ...}`, was `-v0` with
 `{"scanners": ...}`). The report's `BATCHES` entry is replaced by `WRITES`. The observation command also reads
 each image metadata type except a Dockerfile, printing key names only.
@@ -155,8 +155,8 @@ A run reads one run configuration: the envelope its `secret_ref` names and its s
 above first and keep the envelope. It checks that `GET /account` names the configured account and confirms that
 account with core, which ends a run misconfigured if the configuration's previous run reached another; then it runs
 the self-test against the instance's own API description, lists the images, and for each analyzed image reads
-the vulnerabilities and the three SBOM formats, and writes each image as soon as it has read it; one last write
-holds the running inventory, the scanner and the run record (`req-anchore-limits-9`).
+the vulnerabilities and the three SBOM formats, and writes each image as soon as it has read it; then the
+running inventory, then the scanner and the run record (`req-anchore-limits-9`).
 
 What lands on the grid: an Anchore scanner, one scan run per collection (probe results, self-test verdict, and
 every scope read or *not read* with the reason) and one finding per vulnerability assertion, all holding
