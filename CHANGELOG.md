@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.1](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.0...v0.3.1) (2026-12-05)
+
+
+### Features
+
+* write each image as it is read; field-test procedure for A6, A7, A10 ([#104](https://github.com/unified-systems-com/anchore-tap/issues/104)) ([8293198](https://github.com/unified-systems-com/anchore-tap/commit/8293198731c9e033f8f8067778db52ec6306cca9))
+
+
+### Bug Fixes
+
+* the CI record pins anchore at the v0.3.0 tag commit ([#99](https://github.com/unified-systems-com/anchore-tap/issues/99)) ([da31d98](https://github.com/unified-systems-com/anchore-tap/commit/da31d9844aaa34629196f1297851c25e0d0ff20c))
+
 ## [0.3.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.2.0...v0.3.0) (2026-12-03)
 
 
