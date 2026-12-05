@@ -48,3 +48,33 @@ def split(nodes: list[Row], edges: list[Row], max_rows: int, key_of: KeyOf) -> t
             body[f"{end}_key"] = dict(keys[ref])
         rewritten.append({**edge, "edge": body})
     return [(chunk, []) for chunk in _chunks(nodes, max_rows)] + [([], chunk) for chunk in _chunks(rewritten, max_rows)], None
+
+
+def carry(nodes: list[Row], edges: list[Row], written: Mapping[str, Mapping[str, Any]]) -> tuple[list[Row], list[str]]:
+    """(the edges with every ref to an earlier write's node replaced by its natural key, the refs no write holds).
+
+    A run writes in several documents (req-anchore-limits-9): an edge staged with one document may
+    name, by ref, a node an earlier document already wrote. A ref is local to its document, so such
+    an end is renamed by that node's natural key, which resolves against the grid. ``written`` maps
+    each ref an earlier write landed to its ``{"entity_type", "key"}``. A ref that is in neither this
+    document nor ``written`` is returned, sorted, and its edges are left as they were: the document
+    cannot be written as it stands, and the caller says so.
+    """
+    local = {node.get("entity", {}).get("ref") for node in nodes}
+    missing: set[str] = set()
+    out: list[Row] = []
+    for edge in edges:
+        body = edge["edge"]
+        moved: dict[str, Any] | None = None
+        for end in ("from", "to"):
+            ref = body.get(f"{end}_ref")
+            if ref is None or ref in local:
+                continue
+            if ref not in written:
+                missing.add(str(ref))
+                continue
+            moved = moved if moved is not None else dict(body)
+            del moved[f"{end}_ref"]
+            moved[f"{end}_key"] = dict(written[ref])
+        out.append(edge if moved is None else {**edge, "edge": moved})
+    return out, sorted(missing)

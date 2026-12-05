@@ -1,4 +1,4 @@
-"""The Anchore collector: one run reads the one scanner its run configuration names and submits its GRIFT.
+"""The Anchore collector: one run reads the one scanner its run configuration names and writes each image as it reads it.
 
 A run reads the run configuration it was started with (req-anchore-run-configuration): its settings
 name the account, the scope, the limits and what to create, and its ``secret_ref`` names the one
@@ -6,7 +6,8 @@ name the account, the scope, the limits and what to create, and its ``secret_ref
 must be the configured one, and is then confirmed with core, req-tap-cares-runconfig-credential-6), runs the
 self-test, lists the images, reads each analyzed image's vulnerabilities, and records what it read
 and what it did not. A scanner that fails its probe or self-test, whose image list cannot be read, or that answers in a shape the
-committed contract does not describe, is skipped with nothing written for it; a single image that cannot be read
+committed contract does not describe, is skipped: nothing more is written for it, and only the images already
+written stay; a single image that cannot be read
 (a failed request, a timeout) is recorded as not read and leaves its findings as they were. Reads only (``ReadOnlyClient``), each bounded by a wall-clock ceiling. Anchore's data is stored
 as returned (req-anchore-findings-3); a finding a successful read of its image no longer reports is
 marked resolved, never deleted, and an image that could not be read leaves its findings untouched.
@@ -27,15 +28,19 @@ With ``create.kubernetes``, the Kubernetes objects behind the running containers
 are written into computing_core's Kubernetes types: cluster, namespace, node (with its host row),
 pod and container, and the edges between them (req-anchore-inventory-kubernetes).
 
-Not in this slice: VEX and application reads.
+Each image is written as soon as it is read, one GRIFT write per image, and the run ends with a write of
+the running inventory, then one of the scanner and the run record (req-anchore-limits-9). Each image's VEX annotations
+are read and written with it (req-anchore-vex). Not in this slice: application reads.
 
 Spec: specs/spec-anchore-v0.md (req-anchore-findings, -probe, -selftest, -states, -scope, -inventory).
 """
 
+import copy
 import json
 import time
 import uuid
 from dataclasses import dataclass, field
+from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
@@ -91,6 +96,7 @@ _SITE_VEX = "2bfb"
 _SITE_SCOPES = "c9fe"
 _SITE_NEUTRAL = "6251"
 _SITE_ACCOUNT_CONFIRMED = "a1cc"
+_SITE_WRITE_REFUSED = "d7e2"
 
 #: The run's one scope is the account its configuration names (TAP convention `account`).
 _SCOPE_KIND = "account"
@@ -220,6 +226,16 @@ class _Scanner:
 
 
 @dataclass
+class _Tally:
+    """What the image walk could not store, summed over every image and reported once at the end."""
+
+    dropped: list[dict[str, str]] = field(default_factory=list)
+    skipped: int = 0
+    duplicates: int = 0
+    uncarried: set[str] = field(default_factory=set)
+
+
+@dataclass
 class _Shared:
     """What the batch already holds from scanners that finished, so two scanners never stage one node twice.
 
@@ -258,6 +274,14 @@ class _Shared:
         self.staged_hosts.update(scanner.staged_hosts)
         self.image_tags.update(scanner.image_tags)
         self.tag_edges |= scanner.tag_edges
+
+
+def _issue_summary(issue: Any) -> str:
+    """An importer issue by its code, phase, path and type: never its message, which can quote a refused value."""
+    def get(name: str) -> Any:
+        return issue.get(name) if isinstance(issue, dict) else getattr(issue, name, None)
+
+    return ", ".join(f"{name} {get(name)}" for name in ("code", "phase", "path", "entity_type") if get(name)) or "with no code"
 
 
 #: The clock the run time limit is measured on; a test replaces it.
@@ -372,12 +396,24 @@ class AnchoreCollector(CollectorBase):
         account = Scope(_SCOPE_KIND, credential.account)
         self._report.declare_scopes([account])
         shared = _Shared()
+        # The run's writes (req-anchore-limits-9): which refs each landed write holds, by natural key; the
+        # node rows already sent; the scope dimensions stamped; and each write refused, by what it held.
+        self._declared = store.declared_dimensions(scopes.ALL)
+        self._stamped: dict[str, int] = dict.fromkeys(sorted(scopes.ALL), 0)
+        self._landed: dict[str, dict[str, Any]] = {}
+        self._sent: set[str] = set()
+        self._writes = 0
+        self._batches = 0
+        self._refused: list[str] = []
+        self._max_rows = credential.settings.max_batch_rows
+        self._inventory_held: tuple[dict[str, Any], list[str]] | None = None
         try:
             scanner = self._scan(credential, "s0", shared)
         except _ScannerSkipped as exc:
             self._report.error(_SITE_SCANNER_SKIPPED, "SCANNER_SKIPPED", str(exc), message_data={"credential": credential.qualified})
-            summary = "The scanner could not be read; nothing was written."
-            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN", summary)
+            # Each image written before the stop is a whole unit and stays (req-anchore-limits-9).
+            summary = "The scanner could not be read; nothing was written." if not self._writes else f"The scanner could not be read to the end; the {self._writes} write(s) made before it stopped stay, and nothing after them was written."
+            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN" if not self._writes else "RUN_STOPPED", summary)
             self._report.scope_done(account, "failed", reason="scanner_skipped", message=str(exc))
             self._report.set_summary(summary)
             raise AnchoreCollectorError(summary) from None
@@ -390,22 +426,10 @@ class AnchoreCollector(CollectorBase):
             self._report.scope_done(account, "failed", reason="account_mismatch", message=str(exc))
             self._report.set_summary(summary)
             raise
-        nodes, edges = scanner.nodes, scanner.edges
         written = [f"{credential.qualified}: {scanner.findings} finding(s), {scanner.resolved} resolved, {scanner.images_read} image(s) read, {scanner.images_not_read} not read, {scanner.sboms} SBOM(s) recorded, {scanner.runtime_images} running image record(s), {scanner.ecs_links} ECS container(s) linked"]
-
-        # Scope dimensions go on before the run is split, while every edge still names its ends by ref.
-        declared = store.declared_dimensions(scopes.ALL)
-        stamped = scopes.stamp(nodes, edges, declared, store.spine_key, decompose.host_key)
-        missing = sorted(scopes.ALL - declared)
-        self._report.info(_SITE_SCOPES, "SCOPE_DIMENSIONS", "Scope dimensions stamped: " + ", ".join(f"{count} node(s) with {key}" for key, count in stamped.items()) + (f". Not declared on this grid, so not stamped: {', '.join(missing)}." if missing else "."), message_data={"stamped": stamped, "not_declared": missing})
-        # One write per batch of at most limits.max_batch_rows rows (req-anchore-limits-7).
-        max_rows = credential.settings.max_batch_rows
-        batches, unsplit = batching.split(nodes, edges, max_rows, store.natural_key_of)
-        if unsplit is not None:
-            self._report.warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The run's {len(nodes) + len(edges)} row(s) were written as one batch, over the limit of {max_rows}: {unsplit}.")
-        elif len(batches) > 1:
-            self._report.info(_SITE_BATCHES, "BATCHES", f"The run's {len(nodes) + len(edges)} row(s) were written as {len(batches)} batches of at most {max_rows}.", message_data={"rows": len(nodes) + len(edges), "batches": len(batches), "max_rows": max_rows})
-        ctx.submit_grift(self._document(batches, written))
+        missing = sorted(scopes.ALL - self._declared)
+        self._report.info(_SITE_SCOPES, "SCOPE_DIMENSIONS", "Scope dimensions stamped: " + ", ".join(f"{count} node(s) with {key}" for key, count in self._stamped.items()) + (f". Not declared on this grid, so not stamped: {', '.join(missing)}." if missing else "."), message_data={"stamped": self._stamped, "not_declared": missing})
+        self._report.info(_SITE_BATCHES, "WRITES", f"The run was written as {self._writes} document(s), one per image read and one for the inventory and the run record, in {self._batches} batch(es) of at most {credential.settings.max_batch_rows} row(s); {len(self._refused)} write(s) refused.", message_data={"documents": self._writes, "batches": self._batches, "max_rows": credential.settings.max_batch_rows, "refused": len(self._refused)})
         summary = "; ".join(written)
         self._report.info(_SITE_RUN_FINISHED, "RUN_FINISHED", summary)
         self._report.set_summary(summary)
@@ -414,9 +438,100 @@ class AnchoreCollector(CollectorBase):
         if self._shortfalls:
             # The first shortfall names the reason; the message lists each, in the order they happened.
             codes = list(dict.fromkeys(self._shortfalls))
-            self._report.scope_done(account, "partial", reason=codes[0].lower(), message="Not read: " + ", ".join(codes) + ".")
+            self._report.scope_done(account, "partial", reason=codes[0].lower(), message=("Not read or not written: " if self._refused else "Not read: ") + ", ".join(codes) + ".")
         else:
             self._report.scope_done(account, "complete")
+
+    def _snapshot(self, out: _Scanner) -> dict[str, Any]:
+        """The scanner's staging state and counters before an image: restored if that image's write is refused.
+
+        Sets, dicts and counters are copied. ``staged_hosts`` is copied one level deeper, because an image
+        changes a host it did not stage by replacing the wrapper's node and growing its ``has`` set in
+        place; the node objects themselves are kept, so a node an earlier write sent is still known as sent.
+        """
+        held: dict[str, Any] = {}
+        for f in dataclass_fields(out):
+            value = getattr(out, f.name)
+            if isinstance(value, (set, dict)):
+                held[f.name] = copy.copy(value)
+            elif isinstance(value, int):
+                held[f.name] = value
+        held["staged_hosts"] = {digest: {"node": wrapper["node"], "has": set(wrapper["has"])} for digest, wrapper in out.staged_hosts.items()}
+        return held
+
+    @staticmethod
+    def _restore(out: _Scanner, held: dict[str, Any]) -> None:
+        """Forget what a refused write staged and counted, so a later image stages its shared records again rather than pointing at nothing, and the run record does not count what did not land."""
+        for name, value in held.items():
+            setattr(out, name, value)
+
+    def _restage(self, out: _Scanner, node: dict[str, Any], ref: str) -> dict[str, Any]:
+        """The node to change: itself while unsent; once an earlier write sent it, a copy staged with this write.
+
+        A GRIFT node under an existing key replaces the row, so the copy carries every field the first
+        write did plus the change, never the change alone.
+        """
+        # Outside a run (a unit test calling a staging step directly) nothing has been sent. Sent nodes are
+        # known by their ref, unique in a run, never by object identity, which Python reuses once freed.
+        if node.get("entity", {}).get("ref") not in getattr(self, "_sent", ()):
+            return node
+        again = copy.deepcopy(node)
+        again["entity"]["ref"] = ref
+        out.nodes.append(again)
+        return again
+
+    def _flush(self, out: _Scanner, label: str, unit: str) -> bool:
+        """Write what is staged as one document now; whether it landed (req-anchore-limits-9).
+
+        The rows staged since the last write are stamped with their scope dimensions, every edge end that
+        names an earlier write's node by ref is renamed by that node's natural key, and the document is
+        split at limits.max_batch_rows. A refused write loses only its own unit: it is reported, the scope
+        ends partial, and nothing it would have resolved or withdrawn is.
+        """
+        nodes, edges = out.nodes, out.edges
+        out.nodes, out.edges = [], []
+        if not nodes and not edges:
+            return True
+        for key, count in scopes.stamp(nodes, edges, self._declared, store.spine_key, decompose.host_key).items():
+            self._stamped[key] = self._stamped.get(key, 0) + count
+        edges, unresolved = batching.carry(nodes, edges, self._landed)
+        if unresolved:
+            return self._refuse(label, unit, f"it points at {len(unresolved)} record(s) no earlier write landed ({unresolved[0][:80]})")
+        batches, unsplit = batching.split(nodes, edges, self._max_rows, store.natural_key_of)
+        if unsplit is not None:
+            self._report.warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The write for {label} held {len(nodes) + len(edges)} row(s) and was written as one batch, over the limit of {self._max_rows}: {unsplit}.")
+        document = self._document(batches, label)
+        result = self._ctx.submit_grift(document, on_rejection="return")
+        if getattr(result, "errors", None):
+            # A split write can land some batches before one is refused (req-anchore-limits-7): the nodes of
+            # those batches are on the grid, so they are known as landed, and the report says how many landed.
+            imported = {str(batch.batch_entity_id) for batch in getattr(result, "imported_batches", [])}
+            landed = [part for part in document["batches"] if part["batch_entity"]["entity_id"] in imported]
+            for part in landed:
+                self._landed_nodes(part["nodes"])
+            # The importer's own message can quote a refused value, so only its structural fields are reported.
+            why = f"{len(result.errors)} issue(s), first {_issue_summary(result.errors[0])}"
+            if landed:
+                self._batches += len(landed)
+                why = f"{len(landed)} of {len(batches)} batch(es) landed before the refusal; {why}"
+            return self._refuse(label, unit, why)
+        self._writes += 1
+        self._batches += len(batches)
+        self._landed_nodes(nodes)
+        return True
+
+    def _landed_nodes(self, nodes: list[dict[str, Any]]) -> None:
+        for node in nodes:
+            ref, key = node.get("entity", {}).get("ref"), store.natural_key_of(node)
+            if isinstance(ref, str) and key is not None:
+                self._landed[ref] = dict(key)
+            if isinstance(ref, str):
+                self._sent.add(ref)
+
+    def _refuse(self, label: str, unit: str, why: str) -> bool:
+        self._refused.append(unit)
+        self._shortfall(_SITE_WRITE_REFUSED, "WRITE_REFUSED", f"The write for {label} was refused ({why}); what it held was not written, apart from any batch the reason says landed, and it is counted as not read.", message_data={"unit": unit, "reason": why})
+        return False
 
     def _shortfall(self, site: str, message_code: str, message: str, *, message_data: dict[str, Any] | None = None) -> None:
         """A read the run attempted did not return: a warning, and the account scope ends partial."""
@@ -467,6 +582,14 @@ class AnchoreCollector(CollectorBase):
 
             self._images(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, started, deadline)
 
+        # The running inventory is its own write: it links to image hosts the image writes landed, and a
+        # refusal of it must not take the run record with it (req-anchore-limits-9).
+        if not self._flush(out, "running inventory", "inventory") and self._inventory_held is not None:
+            # The inventory did not land: its counts are taken back and its reads are listed as not read.
+            held, scopes_read = self._inventory_held
+            self._restore(out, held)
+            read[:] = [scope for scope in read if scope not in set(scopes_read)]
+            not_read.append({"scope": "inventory", "reason": "read, but its write was refused; the running records were left as they were"})
         finished = datetime.now(UTC)
         scanner_ref, run_ref = f"{tag}:scanner", f"{tag}:run"
         out.nodes.insert(0, decompose.scanner_node(scanner_ref, canonical_root(credential.base_url), credential.account, credential.scanner_key, probe.reported_version))
@@ -479,6 +602,9 @@ class AnchoreCollector(CollectorBase):
             **out.run_fields,
         ))
         out.edges.append(decompose.edge(f"{tag}:run-of", "RUN_OF_SCANNER__anchore", run_ref, scanner_ref))
+        # The last write: the scanner and the run record, which only now knows what the run read. If it is
+        # refused the run has no record on the grid: the report says so and the scope ends partial.
+        self._flush(out, "run record", "run")
         return out
 
     def _images(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None = None) -> None:
@@ -489,9 +615,7 @@ class AnchoreCollector(CollectorBase):
         if entries is None:
             raise _ScannerSkipped(f"{credential.qualified}: the image list could not be read ({failure.reason if failure else 'it was not a list'}); nothing was written")
         read.append("source:images")
-        dropped: list[dict[str, str]] = []
-        skipped = duplicates = 0
-        uncarried: set[str] = set()
+        tally = _Tally()
         unidentified = repeated = 0
         # One entry per digest, in list order; of repeats the analyzed one is kept, so the order of a
         # repeated entry cannot hide an image that can be read.
@@ -528,80 +652,18 @@ class AnchoreCollector(CollectorBase):
         }
         self._report.info(_SITE_SCOPE, "SCOPE_APPLIED", f"{credential.qualified}: {plan.images_selected} of {plan.images_listed} listed image(s) selected, {plan.images_out_of_scope} out of scope, {len(plan.not_in_anchore)} running digest(s) not in the image list, {running.out_of_repository if running is not None else 0} running record(s) outside the repository prefixes.", message_data={**out.run_fields, "inventory_out_of_repository": running.out_of_repository if running is not None else None})
         for index, digest in enumerate(plan.digests):
-            image = chosen[digest]
-            scope = f"image:{digest}"
-            # Anchore's own record of the image comes from the list already read, so it is written
-            # whether or not the image's findings can be read this run (req-anchore-image-1).
-            self._image_record(credential, image, digest, f"{tag}:i{index}", out, shared)
-            if deadline is not None and _monotonic() >= deadline:
-                # Out of time: not read is never clean, so each image left is named and nothing of it is resolved.
-                not_read.append({"scope": scope, "reason": f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"})
+            # One write per image, as soon as it is read (req-anchore-limits-9): what the image staged,
+            # and the shared records it was first to name, land before the next image is read.
+            held, read_before = self._snapshot(out), len(read)
+            self._image(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, settings, deadline, chosen[digest], index, digest, tally)
+            if not self._flush(out, f"image {index + 1} of {len(plan.digests)}", f"image:{digest}"):
+                # What the image read did not land, so the run record lists it as not read, not as read.
+                self._restore(out, held)
+                del read[read_before:]
                 out.images_not_read += 1
-                out.images_out_of_time += 1
-                continue
-            if image.get("analysis_status") != "analyzed":
-                not_read.append({"scope": scope, "reason": f"analysis_status is {image.get('analysis_status')!r}"})
-                out.images_not_read += 1
-                continue
-            vuln_path = fill(by_id["image_vulnerabilities"].path, image_digest=digest, vuln_type="all")
-            # Ask Anchore to work out the base image, so each finding says whether the base held it
-            # (req-anchore-base-image-1). An instance that turns the parameter down is read without it.
-            body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path, params={"base_digest": "auto"})
-            if failure is not None and failure.refused:
-                refused = failure.reason
-                body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path)
-                if failure is None:
-                    out.images_base_refused += 1
-                    not_read.append({"scope": f"base:{digest}", "reason": f"the instance refused base_digest=auto ({refused}); the findings were read without base-image attribution"})
-            if failure is not None and failure.incompatible:
-                # A response that does not have the committed shape is not a transient failure: the contract this
-                # collector parses no longer describes the instance, so no image of it is trusted this run.
-                raise _ScannerSkipped(f"{credential.qualified}: a vulnerability response did not match the committed shape ({failure.reason}); nothing was written")
-            vulns = body.get("vulnerabilities") if isinstance(body, dict) else None
-            if failure is not None or not isinstance(vulns, list):
-                why = failure.reason if failure else "the response held no vulnerability list"
-                not_read.append({"scope": scope, "reason": why})
-                out.images_not_read += 1
-                self._shortfall(_SITE_IMAGE_NOT_READ, "IMAGE_NOT_READ", f"{credential.qualified}: image {index} was not read ({why}); its findings were left as they were.")
-                # The documents are separate reads: a failed vulnerability read does not stop them.
-                self._ensure_host(out, digest, f"{tag}:h{index}", shared)
-                self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
-                continue
-            base = body.get("base_digest")
-            base = base if isinstance(base, str) and decompose.OCI_DIGEST.fullmatch(base) and base != digest else None
-            out.images_with_base += base is not None
-            result = decompose.decompose_image(vulns, credential.scanner_key, digest, run_id, f"{tag}:f{index}", base)
-            out.nodes.extend(result.nodes)
-            out.findings += len(result.nodes)
-            if result.skipped_entries:
-                # An entry that could not be stored may be a finding already held, so absence from this
-                # read proves nothing: nothing of this image is resolved.
-                not_read.append({"scope": f"resolution:{digest}", "reason": f"{result.skipped_entries} entry(ies) could not be stored, so findings absent from this read were not resolved"})
-            else:
-                for row in store.current_findings(credential.scanner_key, digest):
-                    if (row.vulnerability_id, row.package_key) not in result.seen_keys:
-                        gone = decompose.resolved_node(row, run_id, f"{tag}:r{index}:{out.resolved}")
-                        out.nodes.append(gone)
-                        # The neutral finding closes with it: the same key, now resolved. Its record and
-                        # edges are written too, for a finding stored before the neutral shape existed.
-                        self._vulnerabilities(out, [gone], shared)
-                        self._neutral(out, [gone], digest, {}, shared)
-                        out.resolved += 1
-            out.images_read += 1
-            read.append(scope)
-            self._ancestors(client, credential, extract, by_id["image_ancestors"], digest, f"{tag}:a{index}", out, shared, read, not_read)
-            self._policy(client, credential, extract, by_id["image_policy_check"], image, digest, run_id, f"{tag}:p{index}", out, read, not_read, deadline)
-            self._ensure_host(out, digest, f"{tag}:h{index}", shared)
-            self._vulnerabilities(out, result.nodes, shared)
-            self._link_image(out, result.nodes, digest, shared)
-            packages = self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
-            self._link_packages(out, result.nodes, packages)
-            self._neutral(out, result.nodes, digest, packages, shared)
-            self._vex(client, credential, extract, by_id["image_vuln_annotations"], digest, run_id, f"{tag}:x{index}", out, result.nodes, packages, read, not_read, shared)
-            dropped.extend(result.dropped_fields)
-            skipped += result.skipped_entries
-            duplicates += result.duplicate_entries
-            uncarried |= result.uncarried_keys
+                not_read.append({"scope": f"image:{digest}", "reason": "read, but its write was refused; its findings were left as they were"})
+        # Everything after this point is the running inventory's write; held so a refusal of it can be undone.
+        self._inventory_held = (self._snapshot(out), inventory_read)
         self._runtime_images(credential, running, out, tag, shared, plan.analyzed_for)
         # The two steps below make further reads; past the limit they are not started (req-anchore-limits-4).
         out_of_time = deadline is not None and _monotonic() >= deadline
@@ -651,10 +713,86 @@ class AnchoreCollector(CollectorBase):
             self._report.warn(_SITE_IMAGES_NOT_READ, "IMAGES_NOT_READ", f"{credential.qualified}: {unidentified} entry(ies) of the image list named no usable image_digest and were not read.")
         if repeated:
             self._report.warn(_SITE_IMAGES_NOT_READ, "IMAGES_REPEATED", f"{credential.qualified}: {repeated} entry(ies) of the image list repeated a digest already listed and were read once.")
-        if dropped:
-            self._report.warn(_SITE_FIELDS_DROPPED, "FIELDS_DROPPED", f"{credential.qualified}: {len(dropped)} value(s) could not be held by the model; each is listed with what became of it.", message_data={"count": len(dropped), "values": dropped[:_LISTED]})
-        if skipped or duplicates or uncarried:
-            self._report.warn(_SITE_ENTRIES, "ENTRIES_NOT_STORED", f"{credential.qualified}: {skipped} entry(ies) named no usable identifier, {duplicates} repeated an assertion already held, and {len(uncarried)} response key(s) are not stored.", message_data={"skipped": skipped, "duplicates": duplicates, "uncarried_keys": sorted(uncarried)})
+        if tally.dropped:
+            self._report.warn(_SITE_FIELDS_DROPPED, "FIELDS_DROPPED", f"{credential.qualified}: {len(tally.dropped)} value(s) could not be held by the model; each is listed with what became of it.", message_data={"count": len(tally.dropped), "values": tally.dropped[:_LISTED]})
+        if tally.skipped or tally.duplicates or tally.uncarried:
+            self._report.warn(_SITE_ENTRIES, "ENTRIES_NOT_STORED", f"{credential.qualified}: {tally.skipped} entry(ies) named no usable identifier, {tally.duplicates} repeated an assertion already held, and {len(tally.uncarried)} response key(s) are not stored.", message_data={"skipped": tally.skipped, "duplicates": tally.duplicates, "uncarried_keys": sorted(tally.uncarried)})
+
+    def _image(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, settings: Any, deadline: float | None, image: dict[str, Any], index: int, digest: str, tally: _Tally) -> None:
+        """Read one selected image and stage everything about it: one unit of the run's writes (req-anchore-limits-9)."""
+        scope = f"image:{digest}"
+        # Anchore's own record of the image comes from the list already read, so it is written
+        # whether or not the image's findings can be read this run (req-anchore-image-1).
+        self._image_record(credential, image, digest, f"{tag}:i{index}", out, shared)
+        if deadline is not None and _monotonic() >= deadline:
+            # Out of time: not read is never clean, so each image left is named and nothing of it is resolved.
+            not_read.append({"scope": scope, "reason": f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"})
+            out.images_not_read += 1
+            out.images_out_of_time += 1
+            return
+        if image.get("analysis_status") != "analyzed":
+            not_read.append({"scope": scope, "reason": f"analysis_status is {image.get('analysis_status')!r}"})
+            out.images_not_read += 1
+            return
+        vuln_path = fill(by_id["image_vulnerabilities"].path, image_digest=digest, vuln_type="all")
+        # Ask Anchore to work out the base image, so each finding says whether the base held it
+        # (req-anchore-base-image-1). An instance that turns the parameter down is read without it.
+        body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path, params={"base_digest": "auto"})
+        if failure is not None and failure.refused:
+            refused = failure.reason
+            body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path)
+            if failure is None:
+                out.images_base_refused += 1
+                not_read.append({"scope": f"base:{digest}", "reason": f"the instance refused base_digest=auto ({refused}); the findings were read without base-image attribution"})
+        if failure is not None and failure.incompatible:
+            # A response that does not have the committed shape is not a transient failure: the contract this
+            # collector parses no longer describes the instance, so no image of it is trusted this run.
+            raise _ScannerSkipped(f"{credential.qualified}: a vulnerability response did not match the committed shape ({failure.reason}); nothing was written")
+        vulns = body.get("vulnerabilities") if isinstance(body, dict) else None
+        if failure is not None or not isinstance(vulns, list):
+            why = failure.reason if failure else "the response held no vulnerability list"
+            not_read.append({"scope": scope, "reason": why})
+            out.images_not_read += 1
+            self._shortfall(_SITE_IMAGE_NOT_READ, "IMAGE_NOT_READ", f"{credential.qualified}: image {index} was not read ({why}); its findings were left as they were.")
+            # The documents are separate reads: a failed vulnerability read does not stop them.
+            self._ensure_host(out, digest, f"{tag}:h{index}", shared)
+            self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
+            return
+        base = body.get("base_digest")
+        base = base if isinstance(base, str) and decompose.OCI_DIGEST.fullmatch(base) and base != digest else None
+        out.images_with_base += base is not None
+        result = decompose.decompose_image(vulns, credential.scanner_key, digest, run_id, f"{tag}:f{index}", base)
+        out.nodes.extend(result.nodes)
+        out.findings += len(result.nodes)
+        if result.skipped_entries:
+            # An entry that could not be stored may be a finding already held, so absence from this
+            # read proves nothing: nothing of this image is resolved.
+            not_read.append({"scope": f"resolution:{digest}", "reason": f"{result.skipped_entries} entry(ies) could not be stored, so findings absent from this read were not resolved"})
+        else:
+            for row in store.current_findings(credential.scanner_key, digest):
+                if (row.vulnerability_id, row.package_key) not in result.seen_keys:
+                    gone = decompose.resolved_node(row, run_id, f"{tag}:r{index}:{out.resolved}")
+                    out.nodes.append(gone)
+                    # The neutral finding closes with it: the same key, now resolved. Its record and
+                    # edges are written too, for a finding stored before the neutral shape existed.
+                    self._vulnerabilities(out, [gone], shared)
+                    self._neutral(out, [gone], digest, {}, shared)
+                    out.resolved += 1
+        out.images_read += 1
+        read.append(scope)
+        self._ancestors(client, credential, extract, by_id["image_ancestors"], digest, f"{tag}:a{index}", out, shared, read, not_read)
+        self._policy(client, credential, extract, by_id["image_policy_check"], image, digest, run_id, f"{tag}:p{index}", out, read, not_read, deadline)
+        self._ensure_host(out, digest, f"{tag}:h{index}", shared)
+        self._vulnerabilities(out, result.nodes, shared)
+        self._link_image(out, result.nodes, digest, shared)
+        packages = self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
+        self._link_packages(out, result.nodes, packages)
+        self._neutral(out, result.nodes, digest, packages, shared)
+        self._vex(client, credential, extract, by_id["image_vuln_annotations"], digest, run_id, f"{tag}:x{index}", out, result.nodes, packages, read, not_read, shared)
+        tally.dropped.extend(result.dropped_fields)
+        tally.skipped += result.skipped_entries
+        tally.duplicates += result.duplicate_entries
+        tally.uncarried |= result.uncarried_keys
 
     def _running(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], started: datetime, read: list[str], not_read: list[dict[str, str]]) -> scoping.Running | None:
         """The running selection from Anchore's inventory, or None when the inventory could not be read.
@@ -1135,6 +1273,9 @@ class AnchoreCollector(CollectorBase):
             staged = {"node": decompose.host_fill(f"{ref}:fill", digest, held["name"] or digest, None, None), "has": has}
             out.staged_hosts[digest] = staged
             out.nodes.append(staged["node"])
+        if set(facts) - staged["has"]:
+            # The host may have gone out with an earlier image's write: then the facts go on a full copy in this one.
+            staged["node"] = self._restage(out, staged["node"], f"{ref}:host-facts")
         for key, value in facts.items():
             if key in staged["has"]:
                 continue
@@ -1205,6 +1346,8 @@ class AnchoreCollector(CollectorBase):
             for vuln_id in sorted(v for v in pending if scores.get(v)):
                 staged = pending.pop(vuln_id)
                 if staged is not None:
+                    # A record an earlier image's write created goes again, whole, with the score (req-anchore-limits-9).
+                    staged = self._restage(out, staged, f"vuln:{vuln_id}:scored")
                     staged["node"].update(scores[vuln_id])
                 else:
                     out.nodes.append(neutral.vulnerability_node(f"vuln:{vuln_id}", vuln_id, store.vulnerability_dimensions(vuln_id), scores[vuln_id]))
@@ -1443,8 +1586,8 @@ class AnchoreCollector(CollectorBase):
             out.package_links += 1
 
     @staticmethod
-    def _document(batches: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]], written: list[str]) -> dict[str, Any]:
-        """One GRIFT document for the run: its batches in the order they are applied.
+    def _document(batches: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]], label: str) -> dict[str, Any]:
+        """One GRIFT document for one write of the run (an image, the running inventory, or the run record): its batches in the order they are applied.
 
         Every node leaves through here, whichever function built it, so this is where the instance
         scope is checked (req-anchore-dimensions-2): a node of this plugin's own types must carry
@@ -1464,15 +1607,15 @@ class AnchoreCollector(CollectorBase):
         total = len(batches)
         out = []
         for number, (nodes, edges) in enumerate(batches, start=1):
-            name = "Anchore collection" if total == 1 else f"Anchore collection ({number} of {total})"
+            name = f"Anchore collection: {label}" if total == 1 else f"Anchore collection: {label} ({number} of {total})"
             out.append({
                 "batch_entity": {"entity_id": str(uuid.uuid4()), "entity_type": "batch", "name": name, "dimensions": {}},
                 "batch_node": {
                     "source": "tap_plugin.anchore.collectors.anchore_collector",
                     "name": name,
-                    "description": "One run of the Anchore collector." if total == 1 else f"Part {number} of {total} of one run of the Anchore collector.",
-                    # A run that fits one batch describes itself exactly as it always did; the part numbers appear only when it is split.
-                    "description_json": {"format": "tap.anchore.collection-v0", "data": {"scanners": written} if total == 1 else {"scanners": written, "part": number, "parts": total}},
+                    "description": f"The {label} of one run of the Anchore collector." if total == 1 else f"Part {number} of {total} of the {label} of one run of the Anchore collector.",
+                    # The part numbers appear only when one write is split.
+                    "description_json": {"format": "tap.anchore.collection-v1", "data": {"write": label} if total == 1 else {"write": label, "part": number, "parts": total}},
                 },
                 "nodes": nodes,
                 "edges": edges,
