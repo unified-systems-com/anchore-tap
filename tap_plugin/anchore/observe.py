@@ -325,12 +325,80 @@ def step_image(ctx: Context, digest: str, tag: str | None) -> None:
         r = fetch(ctx, "image", f"{base}/{template}", values=values, accept=accept)
         if r is not None:
             ctx.answers.append(f"{template}: {len(r.body)} bytes, {r.content_type}")
-    for template in ("vuln-annotations", "content", "content-summary", "metadata"):
+    for template in ("vuln-annotations", "content", "content-summary"):
         fetch(ctx, "image", f"{base}/{template}", values=values)
+    step_metadata(ctx, values)
     if tag:
         fetch(ctx, "image", f"{base}/check", values=values, params={"tag": tag})
     else:
         ctx.lines.append(Line("image", f"{base}/check", "not read", None, None, None, "no tag found in the image record"))
+
+
+#: Metadata types never fetched: a Dockerfile is retrieved file content, which this plugin does not read.
+SKIPPED_METADATA = frozenset({"dockerfile"})
+#: Label key names that would name an image's source repository, if a metadata type carries them.
+SOURCE_LABEL_KEYS = ("org.opencontainers.image.source", "org.label-schema.vcs-url", "org.opencontainers.image.url")
+_TREE_DEPTH = 6
+_TREE_KEYS = 60
+
+
+def key_tree(value: Any, depth: int = 0) -> Any:
+    """The key names and nesting of a JSON value, never a value: a dict's keys, a list's length and first item's shape, a scalar's type."""
+    if depth >= _TREE_DEPTH:
+        return "..."
+    if isinstance(value, dict):
+        return {str(key): key_tree(value[key], depth + 1) for key in sorted(value)[:_TREE_KEYS]}
+    if isinstance(value, list):
+        first = next((item for item in value if isinstance(item, (dict, list))), None)
+        return [f"list of {len(value)}", key_tree(first, depth + 1)] if first is not None else f"list of {len(value)}"
+    return type(value).__name__
+
+
+def _all_keys(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return {str(k) for k in value} | {k for v in value.values() for k in _all_keys(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in _all_keys(v)}
+    return set()
+
+
+def _decoded(value: Any) -> Any | None:
+    """A metadata string Anchore returns base64-encoded or as JSON text, parsed; None when it is neither."""
+    if not isinstance(value, str):
+        return None
+    for attempt in (lambda t: t, lambda t: base64.b64decode(t, validate=True).decode("utf-8")):
+        try:
+            return json.loads(attempt(value))
+        except (ValueError, UnicodeDecodeError):
+            continue
+    return None
+
+
+def step_metadata(ctx: Context, values: dict[str, str]) -> None:
+    """Each metadata type the image lists, except a Dockerfile: its key names and nesting, and whether a source-repository label is there (owner A7)."""
+    base = "/images/{image_digest}/metadata"
+    reply = fetch(ctx, "metadata", base, values=values)
+    if reply is None:
+        ctx.answers.append("metadata types: not read")
+        return
+    listed = _json_body(reply)
+    types = [t for t in listed if isinstance(t, str)] if isinstance(listed, list) else []
+    ctx.answers.append(f"metadata types listed: {sorted(types) if types else shape(listed)}")
+    for mtype in sorted(types):
+        if mtype.lower() in SKIPPED_METADATA:
+            ctx.lines.append(Line("metadata", f"{base}/{{metadata_type}}", "not read", None, None, None, f"{mtype}: retrieved file content is not read"))
+            continue
+        got = fetch(ctx, "metadata", f"{base}/{{metadata_type}}", values={**values, "metadata_type": mtype})
+        if got is None:
+            continue
+        body = _json_body(got)
+        inner = _decoded(body.get("metadata")) if isinstance(body, dict) else None
+        keys = _all_keys(body) | _all_keys(inner)
+        labels = [k for k in SOURCE_LABEL_KEYS if k in keys]
+        ctx.answers.append(f"metadata {mtype}: response {json.dumps(key_tree(body), sort_keys=True)[:600]}")
+        if inner is not None:
+            ctx.answers.append(f"metadata {mtype}: decoded 'metadata' {json.dumps(key_tree(inner), sort_keys=True)[:900]}")
+        ctx.answers.append(f"metadata {mtype}: source-repository label keys present: {labels or 'none'}")
 
 
 def step_sources(ctx: Context) -> None:
@@ -464,7 +532,7 @@ def render(ctx: Context, stdout: TextIO) -> None:
         print(f"\n{ctx.redactions} occurrence(s) of the credential were found in what the instance returned and redacted from the recordings.", file=stdout)
     print("\nAnswers to the open questions:", file=stdout)
     for answer in ctx.answers:
-        print(f"  - {clean(answer)}", file=stdout)
+        print(f"  - {clean(answer, 1600)}", file=stdout)
 
 
 def run(credential: Credential, *, max_images: int = 1, account_header: bool = True, out_root: Path | None = None, transport: BaseAdapter | None = None, sleep: Callable[[float], None] | None = None, stdout: TextIO | None = None) -> Context:

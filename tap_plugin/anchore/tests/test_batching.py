@@ -62,21 +62,41 @@ class TestSplit:
 
 @pytest.mark.django_db  # the header names the grid's spine and type versions (build_header reads the catalog)
 class TestTheDocument:
-    def test_a_run_that_fits_one_batch_describes_itself_as_it_always_did(self):
+    def test_a_write_that_fits_one_batch_names_itself(self):
         from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 
-        (batch,) = AnchoreCollector._document([(NODES, EDGES)], ["a: 1 finding(s)"])["batches"]
-        assert batch["batch_entity"]["name"] == batch["batch_node"]["name"] == "Anchore collection"
-        assert batch["batch_node"]["description"] == "One run of the Anchore collector."
-        assert batch["batch_node"]["description_json"] == {"format": "tap.anchore.collection-v0", "data": {"scanners": ["a: 1 finding(s)"]}}
+        (batch,) = AnchoreCollector._document([(NODES, EDGES)], "image 1 of 2")["batches"]
+        assert batch["batch_entity"]["name"] == batch["batch_node"]["name"] == "Anchore collection: image 1 of 2"
+        assert batch["batch_node"]["description"] == "The image 1 of 2 of one run of the Anchore collector."
+        assert batch["batch_node"]["description_json"] == {"format": "tap.anchore.collection-v1", "data": {"write": "image 1 of 2"}}
         assert (batch["nodes"], batch["edges"]) == (NODES, EDGES)
 
-    def test_a_split_run_numbers_its_parts(self):
+    def test_a_split_write_numbers_its_parts(self):
         from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 
-        batches = AnchoreCollector._document([(NODES, []), ([], EDGES)], ["a"])["batches"]
-        assert [b["batch_node"]["description_json"]["data"] for b in batches] == [{"scanners": ["a"], "part": 1, "parts": 2}, {"scanners": ["a"], "part": 2, "parts": 2}]
+        batches = AnchoreCollector._document([(NODES, []), ([], EDGES)], "run")["batches"]
+        assert [b["batch_node"]["description_json"]["data"] for b in batches] == [{"write": "run", "part": 1, "parts": 2}, {"write": "run", "part": 2, "parts": 2}]
         assert len({b["batch_entity"]["entity_id"] for b in batches}) == 2
+
+
+class TestCarry:
+    """An edge to a node an earlier write landed names it by key (req-anchore-limits-9)."""
+
+    def test_a_ref_an_earlier_write_landed_becomes_its_key(self):
+        landed = {"n0": by_name(NODES[0])}
+        edges, missing = batching.carry([NODES[1]], [edge("e", from_ref="n0", to_ref="n1")], landed)
+        assert missing == []
+        assert edges[0]["edge"] == {"edge_type": "JOINS", "properties": {}, "from_key": by_name(NODES[0]), "to_ref": "n1"}
+
+    def test_a_local_ref_is_left_alone_and_the_input_is_not_changed(self):
+        original = edge("e", from_ref="n0", to_ref="n1")
+        edges, missing = batching.carry(NODES, [original], {"n0": {"entity_type": "x", "key": {}}})
+        assert (edges, missing) == ([original], [])
+        assert original["edge"]["from_ref"] == "n0"
+
+    def test_a_ref_no_write_holds_is_reported(self):
+        edges, missing = batching.carry([NODES[1]], [edge("e", from_ref="ghost", to_ref="n1")], {})
+        assert missing == ["ghost"]
 
 
 class TestSettings:
@@ -112,8 +132,9 @@ class TestARun:
         components = [{"type": "library", "name": f"lib{i}", "version": "1.0", "purl": f"pkg:deb/debian/lib{i}@1.0"} for i in range(120)]
         server.sboms[(DIGEST, "cyclonedx-json")] = {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79", "version": 1, "metadata": {"timestamp": "2026-11-03T10:00:00Z"}, "components": components}
         ctx = run_against(monkeypatch, server)
-        (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "BATCHES"]
-        assert told["message_data"]["batches"] >= 3 and told["message_data"]["max_rows"] == 100
+        (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "WRITES"]
+        # One image and the closing write; the image's write alone is over the limit, so it is split.
+        assert told["message_data"]["documents"] == 2 and told["message_data"]["batches"] >= 3 and told["message_data"]["max_rows"] == 100
         # Everything is there, and the edges that crossed batches found their ends.
         assert Package.objects.count() == 120
         assert Edge.objects.filter(edge_type="INSTALLS_PACKAGE__computing_core").count() == 120

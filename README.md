@@ -25,7 +25,20 @@ requirement reaches `Implemented` before a recorded response replaces its assump
   layer, shaped once Anchore's data is on the grid. This plugin writes nothing to `compliance_core`.
 - Pages and panels: a later spec, once there is data to look at.
 
+## Testing on a field host
+
+`docs/remote-testing.md` is the procedure for a host with a real Anchore instance: it confirms the account
+header question (A10), what image metadata holds (A7) and the run-configuration move with one real collection
+(A6). It is written so it can be handed to an agent on that host, which runs it and sends back the lines it names.
+
 ## Upgrading to tap 0.6
+
+Writes per image: a run now writes each image as soon as it is read, one GRIFT write per image, and ends
+with one write of the inventory, the scanner and the run record. Nothing changes in the envelope or the
+settings. A run's batches are named `Anchore collection: image N of M` and `... inventory and run record`, and
+their `description_json` format is `tap.anchore.collection-v1` (`{"write": ...}`, was `-v0` with
+`{"scanners": ...}`). The report's `BATCHES` entry is replaced by `WRITES`. The observation command also reads
+each image metadata type except a Dockerfile, printing key names only.
 
 From v0.3.0 the plugin runs on tap 0.6.4 (`requires_tap >=0.6.4`). It reports each run through core's run report
 (below, "Running the collector"), so a run's outcome is read from the job's `status`, `conclusion` and `report`
@@ -142,7 +155,8 @@ A run reads one run configuration: the envelope its `secret_ref` names and its s
 above first and keep the envelope. It checks that `GET /account` names the configured account and confirms that
 account with core, which ends a run misconfigured if the configuration's previous run reached another; then it runs
 the self-test against the instance's own API description, lists the images, and for each analyzed image reads
-the vulnerabilities and the three SBOM formats, then submits its GRIFT.
+the vulnerabilities and the three SBOM formats, and writes each image as soon as it has read it; one last write
+holds the running inventory, the scanner and the run record (`req-anchore-limits-9`).
 
 What lands on the grid: an Anchore scanner, one scan run per collection (probe results, self-test verdict, and
 every scope read or *not read* with the reason) and one finding per vulnerability assertion, all holding
@@ -162,7 +176,9 @@ then read the job's `status`, `conclusion` and `report`. The report has one scop
 `complete` means every read the run attempted returned. `partial` means some reads did not (an image, an SBOM,
 the inventory, a Kubernetes or ECS list, a policy evaluation, a VEX or ancestor list, or the run-time limit), and
 the scope's reason and message name which; core then marks the run's lifecycle batch failed, while what was read
-stays written. `failed` means the scanner was skipped, or core refused the account, and nothing was written. With no envelope
+stays written. `failed` means the scanner was skipped, or core refused the account: stopped before its first write, nothing was
+written; stopped partway, the images written before the stop stay, and the report says how many (`RUN_STOPPED`).
+A write the grid refuses loses only its own image (`WRITE_REFUSED`, scope `partial`). With no envelope
 loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), which is the intended refusal.
 
 ## Standing it up

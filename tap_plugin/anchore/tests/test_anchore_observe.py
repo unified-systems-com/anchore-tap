@@ -466,3 +466,34 @@ class TestAccountNameStaysOutOfTheReport:
         ctx = observe.run(c, out_root=tmp_path / "rec", transport=transport, sleep=lambda s: None, stdout=io.StringIO())
         recordings = "".join(p.read_text(encoding="utf-8") for p in ctx.out_dir.glob("*.json"))
         assert sent.removeprefix("Basic ") not in recordings and password not in recordings
+
+
+class TestImageMetadata:
+    """Owner A7: each metadata type's key names and nesting, never a value, and never a Dockerfile."""
+
+    def _routes(self):
+        routes = anchore_routes()
+        d = f"/images/{DIGEST}/metadata"
+        manifest = {"config": {"Labels": {"org.opencontainers.image.source": "https://git.example/secret-repo"}}, "layers": [{"digest": "sha256:deadbeef", "size": 7}]}
+        routes[d] = response(200, ["manifest", "dockerfile", "docker_history"])
+        routes[f"{d}/manifest"] = response(200, {"imageDigest": DIGEST, "metadata_type": "manifest", "metadata": base64.b64encode(json.dumps(manifest).encode()).decode()})
+        routes[f"{d}/docker_history"] = response(200, {"imageDigest": DIGEST, "metadata_type": "docker_history", "metadata": [{"created_by": "RUN echo hush-value", "Size": 3}]})
+        routes[f"{d}/dockerfile"] = response(200, {"metadata": "FROM scratch"})
+        return routes
+
+    def test_every_listed_type_but_the_dockerfile_is_read(self, tmp_path):
+        ctx, transport, _ = observe_run(tmp_path, routes=self._routes())
+        urls = [str(c.url) for c in transport.calls]
+        assert any(u.endswith("/metadata/manifest") for u in urls) and any(u.endswith("/metadata/docker_history") for u in urls)
+        assert not any("/metadata/dockerfile" in u for u in urls)
+        assert any(line.status == "not read" and "dockerfile" in line.note for line in ctx.lines)
+
+    def test_the_report_carries_key_names_and_the_source_label_never_a_value(self, tmp_path):
+        _, _, text = observe_run(tmp_path, routes=self._routes())
+        assert "Labels" in text and "created_by" in text and "layers" in text
+        assert "source-repository label keys present: ['org.opencontainers.image.source']" in text
+        for value in ("secret-repo", "hush-value", "deadbeef", "FROM scratch"):
+            assert value not in text
+
+    def test_key_tree_holds_no_value(self):
+        assert observe.key_tree({"a": {"b": [{"c": "v", "d": 1}], "e": "x"}}) == {"a": {"b": ["list of 1", {"c": "str", "d": "int"}], "e": "str"}}
