@@ -95,8 +95,8 @@ class TestTheHostsName:
         from tap_plugin.anchore.tests.fakes import response
         from tap_plugin.anchore.tests.test_anchore_credential import data, write
 
-        write(tmp_path, "one", data("basic", base_url="https://one.example:8228/v2"))
-        write(tmp_path, "two", data("basic", base_url="https://two.example:8228/v2"))
+        write(tmp_path, "one", data("basic", base_url="https://one.example:8228/v2", instance_name="one"))
+        write(tmp_path, "two", data("basic", base_url="https://two.example:8228/v2", instance_name="two"))
         runconfig.serve(monkeypatch, tmp_path)
         tagged = {"image_digest": DIGEST, "analysis_status": "analyzed", "image_detail": IMAGE["image_detail"]}
         with_distro = {"image_digest": DIGEST, "analysis_status": "analyzed", "image_content": IMAGE["image_content"]}

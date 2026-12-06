@@ -23,13 +23,16 @@ from tap.runtime_secrets import SecretEnvelope
 from tap_cares.collectors.config import CollectorConfig
 
 ENVELOPE_FIELDS = ("base_url", "scheme", "ca_bundle", "username", "password", "key", "token")
-#: What a test means by leaving a setting out: the values the plugin used before run configurations.
+#: What a test means by leaving a setting out: the values the plugin used before run configurations, and
+#: one instance name (INSTANCE) for every test instance.
 OMITTED = {
+    "instance_name": "anchore-test",
     "inventory_max_age_hours": 24,
     "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}},
     "create": {"kubernetes": True, "ecs": False},
     "annotation_excluded_keys": [],
 }
+INSTANCE = "anchore-test"
 _served: dict[str, Any] = {"root": None}
 
 

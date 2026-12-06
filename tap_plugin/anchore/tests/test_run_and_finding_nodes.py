@@ -19,12 +19,12 @@ from tap_plugin.anchore.credential import canonical_root, scanner_key
 from tap_plugin.anchore.models.finding import package_key_for
 from tap_plugin.anchore.tests.conftest import dimension_view, vulnerability_dimensions_declared
 
-SCANNER_KEY = scanner_key("https://anchore.example:8228/v2", "demo")
-OTHER_ACCOUNT_KEY = scanner_key("https://anchore.example:8228/v2", "other")
+SCANNER_KEY = scanner_key("anchore-test", "demo")
+OTHER_ACCOUNT_KEY = scanner_key("anchore-test", "other")
 DIGEST = "sha256:" + "ab" * 32
 
 API_ROOT = canonical_root("https://Anchore.Example:8228/v2")
-SCANNER = {"scanner_key": SCANNER_KEY, "api_root": API_ROOT, "account": "demo"}
+SCANNER = {"scanner_key": SCANNER_KEY, "instance_name": "anchore-test", "api_root": API_ROOT, "account": "demo"}
 RUN = {"scanner_key": SCANNER_KEY, "run_id": "run-1"}
 FINDING = {
     "scanner_key": SCANNER_KEY,
@@ -51,13 +51,13 @@ class TestScanner:
     def test_create_and_display(self):
         node = _create("anchore__anchore_scanner", SCANNER)
         node.entity.refresh_from_db()
-        assert node.entity.name == "https://anchore.example:8228/v2 · demo"
+        assert node.entity.name == "anchore-test · demo"
         assert dimension_view(node.entity).get("anchore.area") == "run"
 
     def test_unread_version_is_null_not_empty(self):
         assert _create("anchore__anchore_scanner", SCANNER).reported_version is None
 
-    @pytest.mark.parametrize("missing", ["scanner_key", "api_root", "account"])
+    @pytest.mark.parametrize("missing", ["scanner_key", "instance_name", "api_root", "account"])
     def test_identity_fields_required(self, missing):
         payload = {k: v for k, v in SCANNER.items() if k != missing}
         assert not create_node("anchore__anchore_scanner", payload).success
@@ -67,6 +67,7 @@ class TestScanner:
         assert not create_node("anchore__anchore_scanner", {**SCANNER, "account": "other"}).success
         assert not create_node("anchore__anchore_scanner", {**SCANNER, "scanner_key": OTHER_ACCOUNT_KEY}).success
         assert not create_node("anchore__anchore_scanner", {**SCANNER, "scanner_key": "not json"}).success
+        assert not create_node("anchore__anchore_scanner", {**SCANNER, "instance_name": "another"}).success
 
     def test_found_again_by_scanner_key_and_accounts_stay_apart(self):
         node = _create("anchore__anchore_scanner", SCANNER)

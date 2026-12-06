@@ -116,8 +116,29 @@ class TestCanonicalRoot:
         assert cred.canonical_root("http://h/v2") == cred.canonical_root("http://h:80/v2") == "http://h/v2"
         assert cred.canonical_root("http://h:443/v2") == "http://h:443/v2"
 
-    def test_the_scheme_is_part_of_the_scanner_key(self):
-        assert cred.scanner_key("http://h:8228/v2", "a") != cred.scanner_key("https://h:8228/v2", "a")
+    @pytest.mark.spec("req-anchore-connection-7")
+    def test_the_address_is_not_part_of_the_scanner_key(self):
+        """One instance reached at another port, host or scheme is one scanner (anchore-tap#106)."""
+        keys = {
+            runconfig.from_envelope(envelope(payload=data(base_url=url))).scanner_key
+            for url in ("https://anchore.example:8228/v2", "https://localhost:3080/v2", "http://anchore.example:8228/v2", "https://anchore.example/v2")
+        }
+        assert keys == {cred.scanner_key(runconfig.INSTANCE, "acct")}
+
+    @pytest.mark.spec("req-anchore-connection-7")
+    def test_the_instance_name_and_the_account_are_the_scanner_key(self):
+        assert cred.scanner_key("one", "a") != cred.scanner_key("two", "a")
+        assert cred.scanner_key("one", "a") != cred.scanner_key("one", "b")
+        assert runconfig.from_envelope(envelope(payload=data(instance_name="other"))).scanner_key == cred.scanner_key("other", "acct")
+
+    @pytest.mark.spec("req-anchore-run-configuration")
+    def test_settings_without_an_instance_name_are_refused(self):
+        _, settings = runconfig.split(data())
+        settings.pop("instance_name")
+        with pytest.raises(cred.SettingsError):
+            cred.credential_from(cred.connection_from_envelope(envelope(payload=runconfig.split(data())[0])), settings)
+
+    def test_plaintext_follows_the_scheme(self):
         assert runconfig.from_envelope(envelope(payload=data(base_url="http://anchore.example:8228/v2"))).plaintext is True
         assert runconfig.from_envelope(envelope()).plaintext is False
 
@@ -127,10 +148,9 @@ class TestCanonicalRoot:
             cred.canonical_root(url)
 
     def test_scanner_keys(self):
-        """req-anchore-scope-walk-5: roots, ports and accounts each give their own key."""
+        """req-anchore-scope-walk-5: instance names and accounts each give their own key; nothing else does."""
         k = cred.scanner_key
-        assert k("https://h/v2", "a") == k("https://H:443/v2", "a")
-        assert len({k("https://h/v2", "a"), k("https://h/V2", "a"), k("https://h:8228/v2", "a"), k("https://h/v2", "b")}) == 4
+        assert len({k("one", "a"), k("One", "a"), k("two", "a"), k("one", "b")}) == 4
 
     def test_scanner_key_carries_no_credential(self):
         c = runconfig.from_envelope(envelope())

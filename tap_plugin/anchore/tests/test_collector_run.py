@@ -31,7 +31,7 @@ from tap_plugin.anchore.tests import runconfig
 
 DIGEST = "sha256:" + "ab" * 32
 OTHER = "sha256:" + "cd" * 32
-KEY = scanner_key("https://anchore.example:8228/v2", "acct")
+KEY = scanner_key(runconfig.INSTANCE, "acct")
 SPEC = (VENDOR / "openapi-2.20.0.json").read_bytes()
 
 
@@ -425,6 +425,26 @@ def test_the_collector_is_registered_and_its_self_test_reports_the_configuration
     assert AnchoreCollector.self_test(runconfig.config()).to_dict()["checks"][0]["code"] == "CONFIGURED"
     missing = AnchoreCollector.self_test(runconfig.config("demo", secret_ref="anchore:missing")).to_dict()["checks"][0]
     assert missing["code"] == "NOT_CONFIGURED" and "not loaded" in missing["message"]
+
+
+@pytest.mark.django_db
+class TestOneInstanceTwoAddresses:
+    """anchore-tap#106: the same instance reached at another address is one scanner, and the run says the address moved."""
+
+    @pytest.mark.spec("req-anchore-connection-7")
+    def test_a_second_address_is_the_same_scanner_and_is_reported(self, tmp_path, monkeypatch):
+        write(tmp_path, "one", data("basic", base_url="https://anchore.example:8228/v2"))
+        runconfig.serve(monkeypatch, tmp_path)
+        first = run_against(monkeypatch, Instance())
+        assert "INSTANCE_ADDRESS_CHANGED" not in [w["message_code"] for w in first.report.entries("warn")]
+        findings = set(AnchoreFinding.objects.values_list("pk", flat=True))
+
+        write(tmp_path, "one", data("basic", base_url="https://localhost:3080/v2"))
+        second = run_against(monkeypatch, Instance())
+        moved = [w for w in second.report.entries("warn") if w["message_code"] == "INSTANCE_ADDRESS_CHANGED"]
+        assert len(moved) == 1
+        assert AnchoreScanner.objects.get().api_root == "https://localhost:3080/v2"
+        assert set(AnchoreFinding.objects.values_list("pk", flat=True)) == findings
 
 
 @pytest.mark.django_db

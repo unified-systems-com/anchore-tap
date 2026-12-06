@@ -26,6 +26,13 @@ from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.models.vex_annotation import AnchoreVexAnnotation
 
 
+def last_api_root(scanner_key: str) -> str | None:
+    """Where the scanner was last reached, or None when it has never been written."""
+    from tap_plugin.anchore.models.scanner import AnchoreScanner
+
+    return AnchoreScanner.objects.filter(scanner_key=scanner_key).values_list("api_root", flat=True).first()
+
+
 def previous_run(scanner_key: str) -> AnchoreScanRun | None:
     """The scanner's latest finished run, or None when it has none.
 

@@ -2036,7 +2036,7 @@
             "definition": {
               "query": [
                 "MATCH (s:anchore__anchore_scanner)",
-                "RETURN s.data.api_root AS api_root, s.data.account AS account, s.data.reported_version AS version"
+                "RETURN s.data.instance_name AS instance_name, s.data.account AS account, s.data.api_root AS api_root, s.data.reported_version AS version"
               ]
             }
           }
@@ -2296,14 +2296,19 @@
               "default_page_size": 25,
               "columns": [
                 {
-                  "field": "api_root",
-                  "title": "API Root",
-                  "widthGrow": 3
+                  "field": "instance_name",
+                  "title": "Instance",
+                  "widthGrow": 2
                 },
                 {
                   "field": "account",
                   "title": "Account",
                   "widthGrow": 1
+                },
+                {
+                  "field": "api_root",
+                  "title": "Last Reached At",
+                  "widthGrow": 3
                 },
                 {
                   "field": "version",

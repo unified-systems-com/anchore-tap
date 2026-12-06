@@ -144,7 +144,7 @@ class TestSbomDocuments:
 class TestSharedNodesAreNeverStagedTwiceOrRewritten:
     def test_two_configurations_reading_the_same_image_and_bytes_write_one_host_and_one_document_each(self, tmp_path, monkeypatch):
         write(tmp_path, "one", data("basic"))
-        write(tmp_path, "two", data("basic", base_url="https://other.example:8228/v2"))
+        write(tmp_path, "two", data("basic", base_url="https://other.example:8228/v2", instance_name="other"))
         runconfig.serve(monkeypatch, tmp_path)
         for key in ("one", "two"):
             ctx = run_against(monkeypatch, Instance(), runconfig.config(key))

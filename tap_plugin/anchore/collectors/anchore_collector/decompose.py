@@ -501,17 +501,17 @@ def sbom_header(source_id: str, document: Any) -> dict[str, Any]:
 UNSIGNED_NOTE_PREFIX = "unsigned; read from"
 
 
-def unsigned_note(api_root: str, account: str) -> str:
-    """The note on a document this plugin records without parsing, naming where it was read from."""
-    note = f"{UNSIGNED_NOTE_PREFIX} {api_root} as {account}"
+def unsigned_note(instance_name: str, account: str) -> str:
+    """The note on a document this plugin records without parsing, naming the instance and account it was read from."""
+    note = f"{UNSIGNED_NOTE_PREFIX} {instance_name} as {account}"
     if len(note) > 255 or re.search(r"[\x00-\x1f\x7f]", note):
         note = f"{UNSIGNED_NOTE_PREFIX} an Anchore instance"
     return note
 
 
-def sbom_node(ref: str, source_id: str, body: bytes, document: Any, subject_digest: str, api_root: str, account: str) -> dict[str, Any]:
+def sbom_node(ref: str, source_id: str, body: bytes, document: Any, subject_digest: str, instance_name: str, account: str) -> dict[str, Any]:
     """The record that one SBOM existed: the digest of its exact bytes, never the body. Never marked verified."""
-    note = unsigned_note(api_root, account)
+    note = unsigned_note(instance_name, account)
     digest = hashlib.sha256(body).hexdigest()
     fields: dict[str, Any] = {
         "content_digest": digest,
@@ -596,9 +596,9 @@ def resolved_node(row: AnchoreFinding, run_id: str, ref: str) -> dict[str, Any]:
     return envelope(ref, AnchoreFinding, row.get_name(), fields)
 
 
-def scanner_node(ref: str, api_root: str, account: str, scanner_key: str, version: str | None) -> dict[str, Any]:
-    fields = {"scanner_key": scanner_key, "api_root": api_root, "account": account, "reported_version": version}
-    return envelope(ref, AnchoreScanner, f"{api_root} · {account}", fields)
+def scanner_node(ref: str, instance_name: str, api_root: str, account: str, scanner_key: str, version: str | None) -> dict[str, Any]:
+    fields = {"scanner_key": scanner_key, "instance_name": instance_name, "api_root": api_root, "account": account, "reported_version": version}
+    return envelope(ref, AnchoreScanner, f"{instance_name} · {account}", fields)
 
 
 def scan_run_node(ref: str, scanner_key: str, run_id: str, **observed: Any) -> dict[str, Any]:

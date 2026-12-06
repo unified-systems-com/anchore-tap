@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from tap_cares.collectors import CeilingExceeded, CollectorBase, CollectorConfig, run_with_ceiling
@@ -66,6 +67,7 @@ from tap_plugin.anchore.credential import KIND, SCOPE, Credential, CredentialErr
 
 # record_* call-site tokens, minted with scripts/log-site-id.
 _SITE_RUN_STARTED = "7797"
+_SITE_ADDRESS_CHANGED = "a1d7"
 _SITE_NO_CREDENTIAL = "863b"
 _SITE_SCANNER_SKIPPED = "29b1"
 _SITE_SELFTEST = "eb84"
@@ -338,6 +340,18 @@ def _image_entries(body: Any) -> list[Any] | None:
 _MAX_DIGEST = 512
 
 
+def add_instance_name(settings: dict[str, Any]) -> dict[str, Any]:
+    """Run configuration version 1 -> 2: keep a configuration that already states ``instance_name``, refuse any other.
+
+    The name is the operator's for the Anchore instance and is part of every key the collector writes
+    (anchore-tap#106), so no value is invented: the configuration stays unmigrated, and its runs fail
+    naming the setting, until the operator adds it.
+    """
+    if isinstance(settings.get("instance_name"), str) and settings["instance_name"]:
+        return settings
+    raise ValueError("add instance_name, the operator's name for this Anchore instance; it cannot be derived (anchore-tap#106)")
+
+
 class AnchoreCollector(CollectorBase):
     """Collect vulnerability findings, SBOMs and inventory from the Anchore instance and account one run configuration names."""
 
@@ -346,7 +360,10 @@ class AnchoreCollector(CollectorBase):
 
     # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 2
+    # Version 2 adds the required instance_name (anchore-tap#106). It names the instance and cannot be derived
+    # from anything a version 1 configuration holds, so the step refuses until the operator states it.
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name}
     # Two runs of one configuration read the same scanner and would resolve each other's findings
     # from reads taken at different times, so they do not overlap.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
@@ -553,6 +570,18 @@ class AnchoreCollector(CollectorBase):
             # Allowed on purpose (the operator wrote the scheme), but never silent.
             self._report.warn(_SITE_PLAINTEXT, "PLAINTEXT_TRANSPORT", f"{credential.qualified}: this instance is read over plain http, so the credential and every response cross the network unencrypted.", message_data={"credential": credential.qualified})
 
+        # The instance is named, not addressed (anchore-tap#106), so a second address is the same scanner. That is the
+        # point when it is the same installation through another proxy, port or scheme, and a collision when two
+        # installations were given one name. The collector cannot tell which, so it is never silent (req-anchore-connection-7).
+        last_root, here = store.last_api_root(credential.scanner_key), canonical_root(credential.base_url)
+        if last_root is not None and last_root != here:
+            self._report.warn(
+                _SITE_ADDRESS_CHANGED,
+                "INSTANCE_ADDRESS_CHANGED",
+                f"{credential.qualified}: this instance name and account were last read at another address. If it is the same Anchore installation reached another way, nothing is wrong. If it is a different installation, give it its own instance_name: under one name the two share a scanner and resolve each other's findings.",
+                message_data={"credential": credential.qualified, "previous_api_root": last_root, "api_root": here},
+            )
+
         # The run time limit counts from here, the first request (req-anchore-limits-3).
         limit = credential.settings.max_run_minutes
         deadline = _monotonic() + limit * 60 if limit is not None else None
@@ -592,7 +621,7 @@ class AnchoreCollector(CollectorBase):
             not_read.append({"scope": "inventory", "reason": "read, but its write was refused; the running records were left as they were"})
         finished = datetime.now(UTC)
         scanner_ref, run_ref = f"{tag}:scanner", f"{tag}:run"
-        out.nodes.insert(0, decompose.scanner_node(scanner_ref, canonical_root(credential.base_url), credential.account, credential.scanner_key, probe.reported_version))
+        out.nodes.insert(0, decompose.scanner_node(scanner_ref, credential.instance_name, canonical_root(credential.base_url), credential.account, credential.scanner_key, probe.reported_version))
         out.nodes.insert(1, decompose.scan_run_node(
             run_ref, credential.scanner_key, run_id,
             started_at=started.isoformat(), finished_at=finished.isoformat(), reported_version=probe.reported_version,
@@ -1452,7 +1481,7 @@ class AnchoreCollector(CollectorBase):
             if not isinstance(parsed, (dict, list)):
                 not_read.append({"scope": scope, "reason": "the body was not a JSON document"})
                 continue
-            node = decompose.sbom_node(f"{ref}:{source_id}", source_id, reply.body, parsed, digest, canonical_root(credential.base_url), credential.account)
+            node = decompose.sbom_node(f"{ref}:{source_id}", source_id, reply.body, parsed, digest, credential.instance_name, credential.account)
             content = node["node"]["content_digest"]
             if source_id == "sbom_cyclonedx":
                 staged, packages = self._inventory(credential, digest, reply.body, content, out, shared, not_read)
@@ -1532,7 +1561,9 @@ class AnchoreCollector(CollectorBase):
             and not state["signer"]
             and (
                 state["authenticated_source"] == credential.scanner_key
-                or (not state["authenticated_source"] and state["verification_note"] == decompose.unsigned_note(canonical_root(credential.base_url), credential.account))
+                # The note names the instance; before anchore-tap#106 it named the address, and a row recorded then
+                # from this same address and account is still this plugin's own.
+                or (not state["authenticated_source"] and state["verification_note"] in {decompose.unsigned_note(credential.instance_name, credential.account), decompose.unsigned_note(canonical_root(credential.base_url), credential.account)})
             )
         )
         # The same bytes recorded earlier in this batch without being parsed (another scanner read them over
