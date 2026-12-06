@@ -288,3 +288,17 @@ class TestWhatTheMaskerHides:
     def test_only_those_four_fields_are_marked(self):
         marked = {k for k, v in cred.credential_schema()["properties"].items() if v.get("x-tap-secret") is False}
         assert marked == {"instance_name", "base_url", "scheme", "ca_bundle"}
+
+
+@pytest.mark.spec("req-anchore-connection-10")
+@pytest.mark.parametrize("name", ["", "a\nb", "a\x7fb", "a\x85b", "a\x9fb"])
+def test_an_instance_name_with_a_control_character_is_refused(name):
+    """The name rides every key, so no C0 or C1 control character (category Cc) may enter it."""
+    payload = runconfig.split(data(instance_name=name))[0]
+    with pytest.raises(cred.CredentialError):
+        cred.connection_from_envelope(envelope(payload=payload))
+
+
+def test_an_ordinary_unicode_instance_name_is_accepted():
+    payload = runconfig.split(data(instance_name="prod-anchore · east"))[0]
+    assert cred.connection_from_envelope(envelope(payload=payload)).instance_name == "prod-anchore · east"
