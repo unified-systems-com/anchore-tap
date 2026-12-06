@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.1...v0.3.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* name the Anchore instance in the run configuration, not by its address ([#107](https://github.com/unified-systems-com/anchore-tap/issues/107)) ([feee1f5](https://github.com/unified-systems-com/anchore-tap/commit/feee1f5b43564478a3f63aca144fd55302d4b5de))
+
 ## [0.3.1](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.0...v0.3.1) (2026-12-05)
 
 
