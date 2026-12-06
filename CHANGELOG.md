@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.2...v0.3.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* the instance name lives in the envelope, with the address and the credential ([#109](https://github.com/unified-systems-com/anchore-tap/issues/109)) ([8944c17](https://github.com/unified-systems-com/anchore-tap/commit/8944c17456d12cbe0db992850f6d6a465f460a15))
+
 ## [0.3.2](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.1...v0.3.2) (2026-12-06)
 
 
