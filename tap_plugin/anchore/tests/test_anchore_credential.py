@@ -291,9 +291,9 @@ class TestWhatTheMaskerHides:
 
 
 @pytest.mark.spec("req-anchore-connection-10")
-@pytest.mark.parametrize("name", ["", "a\nb", "a\x7fb", "a\x85b", "a\x9fb"])
+@pytest.mark.parametrize("name", ["", "a\nb", "a\x7fb", "a\x85b", "a\x9fb", "a\u202eb", "a\u200bb", "a\u2028b", "a\u2029b", "a\ufeffb"])
 def test_an_instance_name_with_a_control_character_is_refused(name):
-    """The name rides every key, so no C0 or C1 control character (category Cc) may enter it."""
+    """The name rides every key and every report, so no control, format or separator character (Cc, Cf, Zl, Zp) may enter it."""
     payload = runconfig.split(data(instance_name=name))[0]
     with pytest.raises(cred.CredentialError):
         cred.connection_from_envelope(envelope(payload=payload))

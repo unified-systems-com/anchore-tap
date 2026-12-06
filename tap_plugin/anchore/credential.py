@@ -15,6 +15,7 @@ lives only in :class:`Auth`, whose ``repr`` omits it, and no message built here 
 import base64
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from collections.abc import Mapping
 from pathlib import Path
@@ -228,6 +229,13 @@ def _schema_reason(exc: jsonschema.ValidationError, what: str) -> str:
     return f"{what} does not match the schema at {where} ({exc.validator})"
 
 
+#: Unicode categories an instance name may not contain: controls (C0 and C1), format characters (bidi
+#: overrides, zero-width marks) and line and paragraph separators. The name is part of every key and is
+#: printed unmasked in reports, so a character that is invisible or reorders text must not enter it. The
+#: schema's pattern covers the C0 and C1 controls; categories need code.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
 def connection_from_secret(qualified: str, kind: str, data: Mapping[str, Any]) -> Connection:
     """Validate an envelope's ``data`` and build its :class:`Connection`.
 
@@ -244,6 +252,8 @@ def connection_from_secret(qualified: str, kind: str, data: Mapping[str, Any]) -
         root = canonical_root(data["base_url"])
     except ValueError as exc:
         raise CredentialError(qualified, str(exc)) from None
+    if any(unicodedata.category(ch) in _INVISIBLE_CATEGORIES for ch in data["instance_name"]):
+        raise CredentialError(qualified, "instance_name has a control, format or separator character; it rides every key and every report")
     scheme = data["scheme"]
     secrets_to_send = [data.get(k) for k in ("username", "password", "key", "token") if data.get(k) is not None]
     for value in secrets_to_send:
