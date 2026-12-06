@@ -67,6 +67,7 @@ from tap_plugin.anchore.credential import KIND, SCOPE, Credential, CredentialErr
 
 # record_* call-site tokens, minted with scripts/log-site-id.
 _SITE_RUN_STARTED = "7797"
+_SITE_ADDRESS_CHANGED = "a1d7"
 _SITE_NO_CREDENTIAL = "863b"
 _SITE_SCANNER_SKIPPED = "29b1"
 _SITE_SELFTEST = "eb84"
@@ -568,6 +569,18 @@ class AnchoreCollector(CollectorBase):
         if credential.plaintext:
             # Allowed on purpose (the operator wrote the scheme), but never silent.
             self._report.warn(_SITE_PLAINTEXT, "PLAINTEXT_TRANSPORT", f"{credential.qualified}: this instance is read over plain http, so the credential and every response cross the network unencrypted.", message_data={"credential": credential.qualified})
+
+        # The instance is named, not addressed (anchore-tap#106), so a second address is the same scanner. That is the
+        # point when it is the same installation through another proxy, port or scheme, and a collision when two
+        # installations were given one name. The collector cannot tell which, so it is never silent (req-anchore-connection-7).
+        last_root, here = store.last_api_root(credential.scanner_key), canonical_root(credential.base_url)
+        if last_root is not None and last_root != here:
+            self._report.warn(
+                _SITE_ADDRESS_CHANGED,
+                "INSTANCE_ADDRESS_CHANGED",
+                f"{credential.qualified}: this instance name and account were last read at another address. If it is the same Anchore installation reached another way, nothing is wrong. If it is a different installation, give it its own instance_name: under one name the two share a scanner and resolve each other's findings.",
+                message_data={"credential": credential.qualified, "previous_api_root": last_root, "api_root": here},
+            )
 
         # The run time limit counts from here, the first request (req-anchore-limits-3).
         limit = credential.settings.max_run_minutes
