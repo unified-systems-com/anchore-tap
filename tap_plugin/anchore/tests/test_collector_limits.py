@@ -157,19 +157,23 @@ class TestRunTimeLimit:
         assert not any("limit" in reason for reason in not_read(run).values())
 
 
-class TestConfigurationVersionTwo:
-    """Run configuration version 2 adds instance_name (anchore-tap#106); version 1 is never given one."""
+class TestConfigurationMigrations:
+    """Version 2 added instance_name to the settings; version 3 moved it to the envelope (anchore-tap#106, ruled 2026-12-06)."""
 
-    def test_a_version_one_configuration_is_refused_until_it_names_the_instance(self):
-        from tap_plugin.anchore.collectors.anchore_collector.collector import add_instance_name
+    def test_a_version_one_configuration_passes_both_steps(self):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 
-        with pytest.raises(ValueError, match="instance_name"):
-            add_instance_name({"account": "acct"})
-        with pytest.raises(ValueError, match="instance_name"):
-            add_instance_name({"account": "acct", "instance_name": ""})
+        settings = {"account": "acct"}
+        steps = AnchoreCollector.CONFIG_MIGRATIONS
+        assert steps[3](steps[2](dict(settings))) == settings
 
-    def test_a_configuration_that_already_names_it_passes_unchanged(self):
-        from tap_plugin.anchore.collectors.anchore_collector.collector import add_instance_name
+    def test_a_configuration_still_holding_the_name_is_refused_never_emptied(self):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import move_instance_name_to_envelope
 
-        settings = {"account": "acct", "instance_name": "prod"}
-        assert add_instance_name(dict(settings)) == settings
+        with pytest.raises(ValueError, match="envelope"):
+            move_instance_name_to_envelope({"account": "acct", "instance_name": "prod"})
+
+    def test_the_current_version_is_three(self):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
+
+        assert AnchoreCollector.CONFIG_SCHEMA_VERSION == 3 and set(AnchoreCollector.CONFIG_MIGRATIONS) == {2, 3}

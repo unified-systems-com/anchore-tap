@@ -341,15 +341,27 @@ _MAX_DIGEST = 512
 
 
 def add_instance_name(settings: dict[str, Any]) -> dict[str, Any]:
-    """Run configuration version 1 -> 2: keep a configuration that already states ``instance_name``, refuse any other.
+    """Run configuration version 1 -> 2: unchanged.
 
-    The name is the operator's for the Anchore instance and is part of every key the collector writes
-    (anchore-tap#106), so no value is invented: the configuration stays unmigrated, and its runs fail
-    naming the setting, until the operator adds it.
+    Version 2 required ``instance_name`` in the settings; version 3 moved it to the envelope, so a
+    version 1 configuration never needs it here and passes on to the 2 -> 3 step as it is.
     """
-    if isinstance(settings.get("instance_name"), str) and settings["instance_name"]:
-        return settings
-    raise ValueError("add instance_name, the operator's name for this Anchore instance; it cannot be derived (anchore-tap#106)")
+    return settings
+
+
+def move_instance_name_to_envelope(settings: dict[str, Any]) -> dict[str, Any]:
+    """Run configuration version 2 -> 3: ``instance_name`` moved from the settings to the envelope (ruled 2026-12-06).
+
+    The step cannot see the envelope, so it cannot tell whether the name was copied there or whether
+    the two agree. It refuses any configuration that still holds the name, and passes one that does
+    not, so a name is never discarded unseen: the operator puts it in the envelope and removes it here.
+    """
+    if "instance_name" in settings:
+        raise ValueError(
+            "instance_name moved to the envelope: set it in the anchore_api_credential envelope this configuration names, "
+            "then remove it from the settings (anchore-tap#106)"
+        )
+    return settings
 
 
 class AnchoreCollector(CollectorBase):
@@ -360,10 +372,11 @@ class AnchoreCollector(CollectorBase):
 
     # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 2
-    # Version 2 adds the required instance_name (anchore-tap#106). It names the instance and cannot be derived
-    # from anything a version 1 configuration holds, so the step refuses until the operator states it.
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name}
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 3
+    # Version 2 added the required instance_name (anchore-tap#106); version 3 moved it to the envelope (ruled
+    # 2026-12-06). A step sees only the settings, never the envelope: a version 1 configuration passes, and one
+    # still holding the name is refused until the operator moves it, so a name is never discarded unseen.
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope}
     # Two runs of one configuration read the same scanner and would resolve each other's findings
     # from reads taken at different times, so they do not overlap.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False

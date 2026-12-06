@@ -1,5 +1,4 @@
 {
-  "instance_name": "REPLACE_WITH_INSTANCE_NAME",
   "account": "REPLACE_WITH_ACCOUNT_NAME",
   "scope": {"running_only": true},
   "inventory_max_age_hours": 24,

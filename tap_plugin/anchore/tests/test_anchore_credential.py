@@ -14,7 +14,7 @@ SECRET = "pw-not-a-real-secret-value"
 
 
 def data(scheme: str = "basic", **over):
-    base = {"base_url": "https://anchore.example:8228/v2", "account": "acct", "scheme": scheme, "scope": {"running_only": False}}
+    base = {"instance_name": "anchore-test", "base_url": "https://anchore.example:8228/v2", "account": "acct", "scheme": scheme, "scope": {"running_only": False}}
     if scheme == "basic":
         base.update(username="reader", password=SECRET)
     elif scheme == "api_key":
@@ -131,12 +131,26 @@ class TestCanonicalRoot:
         assert cred.scanner_key("one", "a") != cred.scanner_key("one", "b")
         assert runconfig.from_envelope(envelope(payload=data(instance_name="other"))).scanner_key == cred.scanner_key("other", "acct")
 
-    @pytest.mark.spec("req-anchore-run-configuration")
-    def test_settings_without_an_instance_name_are_refused(self):
-        _, settings = runconfig.split(data())
-        settings.pop("instance_name")
+    @pytest.mark.spec("req-anchore-connection-8")
+    def test_an_envelope_without_an_instance_name_is_refused(self):
+        payload = runconfig.split(data())[0]
+        payload.pop("instance_name")
+        with pytest.raises(cred.CredentialError):
+            cred.connection_from_envelope(envelope(payload=payload))
+
+    @pytest.mark.spec("req-anchore-run-configuration-3")
+    def test_settings_holding_an_instance_name_are_refused(self):
+        """The name is the envelope's (ruled 2026-12-06): the settings schema does not admit it."""
+        envelope_data, settings = runconfig.split(data())
         with pytest.raises(cred.SettingsError):
-            cred.credential_from(cred.connection_from_envelope(envelope(payload=runconfig.split(data())[0])), settings)
+            cred.credential_from(cred.connection_from_envelope(envelope(payload=envelope_data)), {**settings, "instance_name": "x"})
+
+    @pytest.mark.spec("req-anchore-connection-8")
+    def test_every_configuration_using_one_envelope_has_its_name(self):
+        envelope_data, settings = runconfig.split(data(instance_name="prod"))
+        connection = cred.connection_from_envelope(envelope(payload=envelope_data))
+        keys = {cred.credential_from(connection, {**settings, "account": account}).scanner_key for account in ("a", "b")}
+        assert keys == {cred.scanner_key("prod", "a"), cred.scanner_key("prod", "b")}
 
     def test_plaintext_follows_the_scheme(self):
         assert runconfig.from_envelope(envelope(payload=data(base_url="http://anchore.example:8228/v2"))).plaintext is True
@@ -245,3 +259,46 @@ class TestAccountMask:
     def test_a_standalone_account_name_is_masked_and_a_longer_word_is_not(self):
         c = runconfig.from_envelope(envelope(payload=data(account="acct")))
         assert c.mask_account("v acct x acct, acct-2 acctual (acct)") == "v [account] x [account], acct-2 acctual ([account])"
+
+
+class TestWhatTheMaskerHides:
+    """Core masks every envelope string unless the kind's schema marks it ``"x-tap-secret": false``
+    (req-tap-cares-secrets-masker-6). The name, the address, the scheme and the CA path are not
+    secret and must read in run reports; the credential fields stay masked."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_masker(self):
+        from tap import secret_masker
+
+        secret_masker._reset_for_testing()
+        yield
+        secret_masker._reset_for_testing()
+
+    @pytest.mark.spec("req-anchore-connection-8")
+    def test_the_instance_name_and_address_read_and_the_password_does_not(self):
+        from tap import secret_masker
+
+        payload = runconfig.split(data(instance_name="prod-anchore", ca_bundle="/etc/ssl/anchore-ca.pem"))[0]
+        secret_masker.declare_kind_schema(cred.KIND, cred.credential_schema())
+        secret_masker.register_secret_data(cred.KIND, payload)
+        text = secret_masker.mask(f"prod-anchore at https://anchore.example:8228/v2 via basic, trusting /etc/ssl/anchore-ca.pem, password {SECRET}")
+        assert "prod-anchore" in text and "https://anchore.example:8228/v2" in text and "/etc/ssl/anchore-ca.pem" in text
+        assert SECRET not in text and "REDACTED" in text
+
+    def test_only_those_four_fields_are_marked(self):
+        marked = {k for k, v in cred.credential_schema()["properties"].items() if v.get("x-tap-secret") is False}
+        assert marked == {"instance_name", "base_url", "scheme", "ca_bundle"}
+
+
+@pytest.mark.spec("req-anchore-connection-10")
+@pytest.mark.parametrize("name", ["", "a\nb", "a\x7fb", "a\x85b", "a\x9fb", "a\u202eb", "a\u200bb", "a\u2028b", "a\u2029b", "a\ufeffb"])
+def test_an_instance_name_with_a_control_character_is_refused(name):
+    """The name rides every key and every report, so no control, format or separator character (Cc, Cf, Zl, Zp) may enter it."""
+    payload = runconfig.split(data(instance_name=name))[0]
+    with pytest.raises(cred.CredentialError):
+        cred.connection_from_envelope(envelope(payload=payload))
+
+
+def test_an_ordinary_unicode_instance_name_is_accepted():
+    payload = runconfig.split(data(instance_name="prod-anchore · east"))[0]
+    assert cred.connection_from_envelope(envelope(payload=payload)).instance_name == "prod-anchore · east"
