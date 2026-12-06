@@ -40,7 +40,9 @@ You need:
 - the Anchore envelope already on the host, in a private secrets directory (not a shared one). You need its
   **key** (the file is `<key>.secret.json`), not its contents;
 - a settings file: copy `tap_plugin/anchore/schemas/examples/anchore.settings.example.json` from the
-  installed package to a private path, and set `"account"` to the Anchore account to read. Leave every other
+  installed package to a private path, set `"instance_name"` to the operator's name for this Anchore instance
+  (ask the operator; any short name, the same one every time this instance is collected), and set `"account"` to
+  the Anchore account to read. Leave every other
   value as the example has it unless the operator says otherwise.
 
 Find the installed package directory with:
@@ -115,6 +117,7 @@ configuration:
 
 - secret: the envelope's key from step 1;
 - settings: the settings file from "Before you start", with any values moved out of the envelope copied in.
+  `instance_name` must be set: it names the instance on the grid, and changing it later starts a new scanner.
   `limits.run_time` is `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`, and any
   secret-bearing annotation keys go in `annotation_excluded_keys`.
 

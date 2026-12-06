@@ -141,6 +141,7 @@ class Credential:
 
     qualified: str
     base_url: str
+    instance_name: str
     account: str
     scheme: str
     ca_bundle: str | None
@@ -166,14 +167,14 @@ class Credential:
         return self.auth.redact_bytes(data)
 
     def __repr__(self) -> str:
-        return f"Credential(qualified={self.qualified!r}, account={self.account!r}, scheme={self.scheme!r}, root={canonical_root(self.base_url)!r})"
+        return f"Credential(qualified={self.qualified!r}, instance_name={self.instance_name!r}, account={self.account!r}, scheme={self.scheme!r}, root={canonical_root(self.base_url)!r})"
 
 
 def canonical_root(base_url: str) -> str:
     """The lower-cased scheme and host, the port unless it is the scheme's default, and the path as configured.
 
-    The scheme is the one the operator wrote, http or https, and is part of the root: the two are
-    different scanners. Raises ValueError for anything that is not a plain API root: userinfo, a
+    The scheme is the one the operator wrote, http or https. The root is where the instance was
+    reached, recorded on the scanner and each run; it is not the scanner's identity (scanner_key). Raises ValueError for anything that is not a plain API root: userinfo, a
     query, a fragment, a trailing slash, or a scheme other than http and https. URL paths are case-sensitive, so ``/v2`` and
     ``/V2`` are different roots.
     """
@@ -199,13 +200,15 @@ def canonical_root(base_url: str) -> str:
     return f"{scheme}://{host_part}{port_part}{parts.path}"
 
 
-def scanner_key(base_url: str, account: str) -> str:
+def scanner_key(instance_name: str, account: str) -> str:
     """The key of the scanner for this instance and account (req-anchore-scope-walk-4/-5).
 
-    A compact JSON array of the canonical root and the account, so no separator can be forged by
-    an account name. It carries no credential.
+    A compact JSON array of the instance name the run configuration declares and the account, so
+    no separator can be forged by either. The address the collector connects by is not part of it:
+    the same instance reached through another proxy, port or scheme is the same scanner
+    (anchore-tap#106). It carries no credential.
     """
-    return json.dumps([canonical_root(base_url), account], separators=(",", ":"), ensure_ascii=False)
+    return json.dumps([instance_name, account], separators=(",", ":"), ensure_ascii=False)
 
 
 def credential_schema() -> dict[str, Any]:
@@ -276,11 +279,12 @@ def credential_from(connection: Connection, settings: Mapping[str, Any]) -> Cred
     return Credential(
         qualified=connection.qualified,
         base_url=connection.base_url,
+        instance_name=data["instance_name"],
         account=data["account"],
         scheme=connection.scheme,
         ca_bundle=connection.ca_bundle,
         annotation_excluded_keys=tuple(data["annotation_excluded_keys"]),
-        scanner_key=scanner_key(connection.base_url, data["account"]),
+        scanner_key=scanner_key(data["instance_name"], data["account"]),
         settings=Settings.from_data(data),
         auth=connection.auth,
     )

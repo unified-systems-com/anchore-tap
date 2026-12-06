@@ -136,8 +136,8 @@ class TestAnotherCollectorsDocument:
         assert not [m for m in ctx.report.entries("info") if m["message_code"] == "SBOMS_PARSED"]
 
     def test_a_document_this_plugin_recorded_before_it_could_parse_is_parsed_now(self, secrets, monkeypatch):
-        """The upgrade path: a row from an earlier release, recorded with the unsigned note."""
-        assert create_node("computing_core__sbom_document", {**ON_GRID, "verified": None, "verification_note": "unsigned; read from https://anchore.example:8228/v2 as acct"}).success
+        """A row this plugin recorded unparsed in an earlier run, with the unsigned note naming the instance and account."""
+        assert create_node("computing_core__sbom_document", {**ON_GRID, "verified": None, "verification_note": "unsigned; read from anchore-test as acct"}).success
         run_against(monkeypatch, instance())
         doc = document()
         assert (doc.verification_note, doc.authenticated_source) == ("", KEY)
@@ -179,8 +179,8 @@ class TestSharedBytes:
     def test_bytes_one_scanner_only_recorded_are_not_parsed_over_by_another(self, tmp_path, monkeypatch):
         """An http scanner's run records the document; an https scanner's run then sees the same bytes. One row,
         no inventory written over it, and no finding joined to a package that is not there."""
-        write(tmp_path, "plain", data("basic", base_url="http://one.example:8228/v2"))
-        write(tmp_path, "tls", data("basic", base_url="https://two.example:8228/v2"))
+        write(tmp_path, "plain", data("basic", base_url="http://one.example:8228/v2", instance_name="one"))
+        write(tmp_path, "tls", data("basic", base_url="https://two.example:8228/v2", instance_name="two"))
         runconfig.serve(monkeypatch, tmp_path)
         run_against(monkeypatch, instance(), runconfig.config("plain"))
         run_against(monkeypatch, instance(), runconfig.config("tls"))

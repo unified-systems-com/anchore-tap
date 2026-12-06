@@ -155,3 +155,21 @@ class TestRunTimeLimit:
         run = latest_run()
         assert read_images(run) == {DIGEST, OTHER}
         assert not any("limit" in reason for reason in not_read(run).values())
+
+
+class TestConfigurationVersionTwo:
+    """Run configuration version 2 adds instance_name (anchore-tap#106); version 1 is never given one."""
+
+    def test_a_version_one_configuration_is_refused_until_it_names_the_instance(self):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import add_instance_name
+
+        with pytest.raises(ValueError, match="instance_name"):
+            add_instance_name({"account": "acct"})
+        with pytest.raises(ValueError, match="instance_name"):
+            add_instance_name({"account": "acct", "instance_name": ""})
+
+    def test_a_configuration_that_already_names_it_passes_unchanged(self):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import add_instance_name
+
+        settings = {"account": "acct", "instance_name": "prod"}
+        assert add_instance_name(dict(settings)) == settings

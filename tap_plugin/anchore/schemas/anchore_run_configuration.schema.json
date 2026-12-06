@@ -6,6 +6,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "instance_name",
     "account",
     "scope",
     "inventory_max_age_hours",
@@ -14,6 +15,13 @@
     "annotation_excluded_keys"
   ],
   "properties": {
+    "instance_name": {
+      "description": "The operator's name for the Anchore instance this configuration reads, the same in every configuration that reads that instance. With the account it is the scanner's identity and so part of every key the collector writes. It is not the address: the instance reached through another proxy, port or scheme keeps this name and stays one scanner (anchore-tap#106). Changing it starts a new scanner.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
     "account": {
       "description": "The Anchore account this configuration reads. Part of every key the collector writes, and sent as the x-anchore-account header on every request. The run reads GET /account first and ends misconfigured unless it names this account.",
       "type": "string",

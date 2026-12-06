@@ -31,7 +31,7 @@ from tap_plugin.anchore.tests import runconfig
 
 DIGEST = "sha256:" + "ab" * 32
 OTHER = "sha256:" + "cd" * 32
-KEY = scanner_key("https://anchore.example:8228/v2", "acct")
+KEY = scanner_key(runconfig.INSTANCE, "acct")
 SPEC = (VENDOR / "openapi-2.20.0.json").read_bytes()
 
 

@@ -33,6 +33,14 @@ header question (A10), what image metadata holds (A7) and the run-configuration 
 
 ## Upgrading to tap 0.6
 
+The instance is named, not addressed (anchore-tap#106): every run configuration now needs `instance_name`, the
+operator's name for the Anchore instance, the same in every configuration that reads it. The scanner's key, and
+every key under it, is that name and the account; the address in the envelope's `base_url` is no longer part of
+it, so reaching the instance through another proxy, port or scheme stays one scanner. The run-configuration
+schema is version 2. A version 1 configuration is not migrated, because the name cannot be derived: its runs fail
+naming `instance_name` until the operator adds it. Anchore data collected before this release is keyed by the
+address, so reload it rather than collecting over it, or the old and new keys sit side by side.
+
 Writes per image: a run now writes each image as soon as it is read, one GRIFT write per image, and ends
 with a write of the running inventory (when there is one), then one of the scanner and the run record. Nothing changes in the envelope or the
 settings. A run's batches are named `Anchore collection: image N of M` and `... running inventory` and `... run record`, and
