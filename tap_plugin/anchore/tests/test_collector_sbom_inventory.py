@@ -135,9 +135,17 @@ class TestAnotherCollectorsDocument:
         assert "refused" in not_read()[f"sbom-inventory:{DIGEST}"]
         assert not [m for m in ctx.report.entries("info") if m["message_code"] == "SBOMS_PARSED"]
 
-    def test_a_document_this_plugin_recorded_before_it_could_parse_is_parsed_now(self, secrets, monkeypatch):
-        """A row this plugin recorded unparsed in an earlier run, with the unsigned note naming the instance and account."""
-        assert create_node("computing_core__sbom_document", {**ON_GRID, "verified": None, "verification_note": "unsigned; read from anchore-test as acct"}).success
+    @pytest.mark.parametrize(
+        "note",
+        [
+            "unsigned; read from anchore-test as acct",
+            # Recorded before anchore-tap#106, when the note named the address: the upgrade path.
+            "unsigned; read from https://anchore.example:8228/v2 as acct",
+        ],
+    )
+    def test_a_document_this_plugin_recorded_before_it_could_parse_is_parsed_now(self, secrets, monkeypatch, note):
+        """A row this plugin recorded unparsed in an earlier run, with the unsigned note it wrote then."""
+        assert create_node("computing_core__sbom_document", {**ON_GRID, "verified": None, "verification_note": note}).success
         run_against(monkeypatch, instance())
         doc = document()
         assert (doc.verification_note, doc.authenticated_source) == ("", KEY)

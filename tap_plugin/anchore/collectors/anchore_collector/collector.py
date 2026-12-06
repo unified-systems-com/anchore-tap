@@ -1548,7 +1548,9 @@ class AnchoreCollector(CollectorBase):
             and not state["signer"]
             and (
                 state["authenticated_source"] == credential.scanner_key
-                or (not state["authenticated_source"] and state["verification_note"] == decompose.unsigned_note(credential.instance_name, credential.account))
+                # The note names the instance; before anchore-tap#106 it named the address, and a row recorded then
+                # from this same address and account is still this plugin's own.
+                or (not state["authenticated_source"] and state["verification_note"] in {decompose.unsigned_note(credential.instance_name, credential.account), decompose.unsigned_note(canonical_root(credential.base_url), credential.account)})
             )
         )
         # The same bytes recorded earlier in this batch without being parsed (another scanner read them over
