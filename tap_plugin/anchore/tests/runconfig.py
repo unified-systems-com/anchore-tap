@@ -22,11 +22,10 @@ from tap_plugin.anchore import credential as cred
 from tap.runtime_secrets import SecretEnvelope
 from tap_cares.collectors.config import CollectorConfig
 
-ENVELOPE_FIELDS = ("base_url", "scheme", "ca_bundle", "username", "password", "key", "token")
-#: What a test means by leaving a setting out: the values the plugin used before run configurations, and
-#: one instance name (INSTANCE) for every test instance.
+ENVELOPE_FIELDS = ("instance_name", "base_url", "scheme", "ca_bundle", "username", "password", "key", "token")
+#: What a test means by leaving a setting out: the values the plugin used before run configurations. An
+#: envelope a test leaves the instance name out of is named INSTANCE.
 OMITTED = {
-    "instance_name": "anchore-test",
     "inventory_max_age_hours": 24,
     "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}},
     "create": {"kubernetes": True, "ecs": False},
@@ -38,7 +37,7 @@ _served: dict[str, Any] = {"root": None}
 
 def split(legacy: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """(envelope data, settings) from one dict in the old envelope shape."""
-    data = {k: v for k, v in legacy.items() if k in ENVELOPE_FIELDS}
+    data = {"instance_name": INSTANCE, **{k: v for k, v in legacy.items() if k in ENVELOPE_FIELDS}}
     settings = copy.deepcopy(OMITTED)
     for k, v in legacy.items():
         if k in ENVELOPE_FIELDS:

@@ -38,11 +38,11 @@ You need:
 
 - the TAP install on this host running this anchore-tap release or later (`python -c "import importlib.metadata as m; print(m.version('anchore-tap'))"` from the TAP environment);
 - the Anchore envelope already on the host, in a private secrets directory (not a shared one). You need its
-  **key** (the file is `<key>.secret.json`), not its contents;
+  **key** (the file is `<key>.secret.json`), not its contents. From v0.3.3 the envelope must hold
+  `instance_name`; if the A6 step 1 check shows it missing, the operator adds it before A10 and A7, since
+  the observation command refuses an envelope without it;
 - a settings file: copy `tap_plugin/anchore/schemas/examples/anchore.settings.example.json` from the
-  installed package to a private path, set `"instance_name"` to the operator's name for this Anchore instance
-  (ask the operator; any short name, the same one every time this instance is collected), and set `"account"` to
-  the Anchore account to read. Leave every other
+  installed package to a private path and set `"account"` to the Anchore account to read. Leave every other
   value as the example has it unless the operator says otherwise.
 
 Find the installed package directory with:
@@ -93,7 +93,8 @@ repository, and in which type and shape, so the metadata read can be built from 
 
 ## A6: the envelope on run configurations, and one real collection
 
-Since v0.2.0 an envelope may hold only `base_url`, `scheme`, `ca_bundle` and the credential fields. If it
+Since v0.3.3 an envelope must hold `instance_name`, the operator's name for this Anchore instance, beside
+`base_url`, `scheme`, `ca_bundle` and the credential fields, and may hold nothing else. If it
 still holds `account`, `scope`, `inventory_max_age_hours`, `limits`, `create`, `annotation_excluded_keys` or
 `annotation_allowlist`, every run is refused.
 
@@ -103,9 +104,11 @@ Print the top-level key names only:
 
     python -c "import json,sys; d=json.load(open(sys.argv[1])); print(sorted(d.get('data', d)))" <private dir>/<key>.secret.json
 
-If any key other than `base_url`, `scheme`, `ca_bundle` and the credential fields appears, the operator must
-remove it from the envelope (and keep its value for step 2). Moving keys out of the envelope is the
-operator's edit; an agent should report the key names it found and wait.
+If `instance_name` is missing, the operator adds it: any short name for this instance, the same one every time
+it is collected, since changing it later starts a new scanner. If any key other than `instance_name`, `base_url`,
+`scheme`, `ca_bundle` and the credential fields appears, the operator must remove it from the envelope (and keep
+its value for step 2). Editing the envelope is the operator's job; an agent reports the key names it found and
+waits.
 
 Send back: the list of key names printed (names only).
 
@@ -117,7 +120,6 @@ configuration:
 
 - secret: the envelope's key from step 1;
 - settings: the settings file from "Before you start", with any values moved out of the envelope copied in.
-  `instance_name` must be set: it names the instance on the grid, and changing it later starts a new scanner.
   `limits.run_time` is `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`, and any
   secret-bearing annotation keys go in `annotation_excluded_keys`.
 

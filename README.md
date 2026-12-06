@@ -33,13 +33,15 @@ header question (A10), what image metadata holds (A7) and the run-configuration 
 
 ## Upgrading to tap 0.6
 
-The instance is named, not addressed (anchore-tap#106): every run configuration now needs `instance_name`, the
-operator's name for the Anchore instance, the same in every configuration that reads it. The scanner's key, and
-every key under it, is that name and the account; the address in the envelope's `base_url` is no longer part of
-it, so reaching the instance through another proxy, port or scheme stays one scanner. The run-configuration
-schema is version 2. A version 1 configuration is not migrated, because the name cannot be derived: its runs fail
-naming `instance_name` until the operator adds it. Anchore data collected before this release is keyed by the
-address, so reload it rather than collecting over it, or the old and new keys sit side by side.
+The instance is named, not addressed (anchore-tap#106), and the name lives in the envelope (v0.3.3): every
+`anchore_api_credential` envelope now needs `instance_name`, the operator's name for the Anchore instance it
+reaches, beside `base_url` and the credential. Every configuration that uses the envelope shares it. The scanner's
+key, and every key under it, is that name and the configuration's account; the address is no longer part of it,
+so reaching the instance through another proxy, port or scheme stays one scanner. The run-configuration schema
+is version 3 and does not admit `instance_name`. A v0.3.2 configuration that holds it is refused until the
+operator moves the name to the envelope and removes it from the settings. A version 1 configuration needs no
+change. The name, address, scheme and CA path are now readable in run reports; only the credential is masked.
+Anchore data collected before v0.3.2 is keyed by the address, so reload it rather than collecting over it.
 
 Writes per image: a run now writes each image as soon as it is read, one GRIFT write per image, and ends
 with a write of the running inventory (when there is one), then one of the scanner and the run record. Nothing changes in the envelope or the

@@ -127,6 +127,7 @@ class Connection:
 
     qualified: str
     base_url: str
+    instance_name: str
     scheme: str
     ca_bundle: str | None
     auth: Auth = field(repr=False)
@@ -203,7 +204,7 @@ def canonical_root(base_url: str) -> str:
 def scanner_key(instance_name: str, account: str) -> str:
     """The key of the scanner for this instance and account (req-anchore-scope-walk-4/-5).
 
-    A compact JSON array of the instance name the run configuration declares and the account, so
+    A compact JSON array of the instance name the envelope declares and the account, so
     no separator can be forged by either. The address the collector connects by is not part of it:
     the same instance reached through another proxy, port or scheme is the same scanner
     (anchore-tap#106). It carries no credential.
@@ -256,7 +257,7 @@ def connection_from_secret(qualified: str, kind: str, data: Mapping[str, Any]) -
         auth = Auth(scheme, _basic=(API_KEY_USER, data["key"]))
     else:
         auth = Auth(scheme, _bearer=data["token"])
-    return Connection(qualified=qualified, base_url=root, scheme=scheme, ca_bundle=data.get("ca_bundle"), auth=auth)
+    return Connection(qualified=qualified, base_url=root, instance_name=data["instance_name"], scheme=scheme, ca_bundle=data.get("ca_bundle"), auth=auth)
 
 
 def connection_from_envelope(envelope: SecretEnvelope) -> Connection:
@@ -279,12 +280,12 @@ def credential_from(connection: Connection, settings: Mapping[str, Any]) -> Cred
     return Credential(
         qualified=connection.qualified,
         base_url=connection.base_url,
-        instance_name=data["instance_name"],
+        instance_name=connection.instance_name,
         account=data["account"],
         scheme=connection.scheme,
         ca_bundle=connection.ca_bundle,
         annotation_excluded_keys=tuple(data["annotation_excluded_keys"]),
-        scanner_key=scanner_key(data["instance_name"], data["account"]),
+        scanner_key=scanner_key(connection.instance_name, data["account"]),
         settings=Settings.from_data(data),
         auth=connection.auth,
     )
