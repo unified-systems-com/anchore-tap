@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.3.3" # x-release-please-version
-requires_tap = ">=0.6.4"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
+requires_tap = ">=0.7.0"  # 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
 slug = "anchore"
 name = "TAP Anchore"
 description = "Anchore Enterprise vulnerability findings, SBOMs, VEX statements and inventory, read from its REST API and held on the grid as Anchore returns them."
@@ -56,4 +56,4 @@ pages = "grift/pages.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in - depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "1d7e443877dff772eb96efcdfde4a24356e99ab6e346f6edda5c9d7b1b9d8906"
+sha256 = "de176017bf58b6367428835629b933f0fcf7e1b75234746e89929b5bc31673b4"
