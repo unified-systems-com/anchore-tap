@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.4](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.3...v0.3.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* fleet floor tap 0.7.1, boot identity, instance marks and IR4 drift hold ([#111](https://github.com/unified-systems-com/anchore-tap/issues/111)) ([9d0c6e7](https://github.com/unified-systems-com/anchore-tap/commit/9d0c6e7961335bc6f5fbd2d1753f8ed43f24a05a))
+
 ## [0.3.3](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.2...v0.3.3) (2026-12-06)
 
 
