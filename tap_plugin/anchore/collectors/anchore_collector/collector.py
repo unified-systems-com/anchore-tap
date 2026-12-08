@@ -1197,7 +1197,10 @@ class AnchoreCollector(CollectorBase):
         held = store.current_policy_evaluations(credential.scanner_key, digest)
         # A verdict under a tag the image record no longer lists has been replaced: the record was read. Not on identity
         # drift, when an absence proves nothing (IR4).
-        gone = [] if self._identity_drift else [row for row in held if row.evaluated_tag not in tags]
+        gone = [row for row in held if row.evaluated_tag not in tags]
+        if self._identity_drift and gone:
+            not_read.append({"scope": f"policy:{digest}:supersession", "reason": f"identity drift (the instance was reached at another address): {len(gone)} verdict(s) under tags the image no longer lists were not superseded"})
+            gone = []
         if not tags:
             # Anchore evaluates under a tag, so an image it lists no tag for has no evaluation to read.
             # That is nothing there, not something unread; the run's log gives the count.
