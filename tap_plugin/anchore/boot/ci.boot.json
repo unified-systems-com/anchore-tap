@@ -44,7 +44,7 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/anchore-tap",
-          "rev": "v0.3.3",
+          "rev": "v0.3.4",
           "commit": "0a2da602da70a9add3a2bbc1df7901cab31bfb8a"
         }
       }
