@@ -31,6 +31,10 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 header question (A10), what image metadata holds (A7) and the run-configuration move with one real collection
 (A6). It is written so it can be handed to an agent on that host, which runs it and sends back the lines it names.
 
+## Upgrading to tap 0.7
+
+The floor is tap 0.7.1 (the fleet pass, tap#1760). The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.13.1 and compliance_core 0.9.3. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
+
 ## Upgrading to tap 0.6
 
 The instance is named, not addressed (anchore-tap#106), and the name lives in the envelope (v0.3.3): every

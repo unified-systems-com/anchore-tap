@@ -159,7 +159,7 @@ def secrets(tmp_path, monkeypatch):
 def run_against(monkeypatch, instance: Instance, config=None) -> CollectionContext:
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
     config = config if config is not None else runconfig.config()
-    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
     AnchoreCollector(config).run(ctx)
     return ctx
 
@@ -448,6 +448,37 @@ class TestOneInstanceTwoAddresses:
 
 
 @pytest.mark.django_db
+class TestIdentityDrift:
+    """IR4 (owner rulings ID3/ID5, 2026-12-07): a run that reaches the instance at another address writes what it reads,
+    resolves nothing by absence, and ends partial with reason identity_drift; the next run at that address resolves."""
+
+    def _current(self):
+        return set(AnchoreFinding.objects.filter(state="current").values_list("vulnerability_id", flat=True))
+
+    @pytest.mark.spec("req-anchore-connection-7")
+    def test_a_drift_run_holds_and_the_next_run_resolves(self, tmp_path, monkeypatch):
+        write(tmp_path, "one", data("basic", base_url="https://anchore.example:8228/v2"))
+        runconfig.serve(monkeypatch, tmp_path)
+        run_against(monkeypatch, Instance())
+        assert self._current() == {"CVE-2024-0001", "CVE-2024-0002"}
+
+        # The address moves and the low finding is gone from the read: held, not resolved.
+        write(tmp_path, "one", data("basic", base_url="https://localhost:3080/v2"))
+        drift = sealed_after(monkeypatch, Instance(vulns=[vuln()]))
+        assert self._current() == {"CVE-2024-0001", "CVE-2024-0002"}
+        (scope,) = drift.report["scopes"]
+        assert (scope["status"], scope["reason"]) == ("partial", "identity_drift")
+        assert drift.conclusion == "partial"
+        assert AnchoreScanner.objects.get().api_root == "https://localhost:3080/v2"
+
+        # Same address again: no drift, and the absent finding resolves as usual.
+        settled = sealed_after(monkeypatch, Instance(vulns=[vuln()]))
+        assert self._current() == {"CVE-2024-0001"}
+        (scope,) = settled.report["scopes"]
+        assert scope["status"] == "complete"
+
+
+@pytest.mark.django_db
 class TestPlainHttp:
     def test_an_http_instance_is_read_and_every_run_says_it_is_unencrypted(self, tmp_path, monkeypatch):
         write(tmp_path, "plain", data("basic", base_url="http://anchore.example:8228/v2"))
@@ -467,7 +498,7 @@ class TestPlainHttp:
 def sealed_after(monkeypatch, instance: Instance, config=None):
     """Run once and seal the report as core's close would; a raise is sealed as raised."""
     config = config if config is not None else runconfig.config()
-    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
     try:
         AnchoreCollector(config).run(ctx)
@@ -518,7 +549,7 @@ class TestRunReport:
 
         monkeypatch.setattr(CollectionContext, "confirm_account", refuse)
         config = runconfig.config()
-        ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore")
+        ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
         instance = Instance()
         monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
         with pytest.raises(AccountMismatchError):

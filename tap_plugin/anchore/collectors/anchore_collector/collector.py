@@ -413,6 +413,9 @@ class AnchoreCollector(CollectorBase):
         self._ctx = ctx
         self._report = ctx.report
         self._shortfalls: list[str] = []
+        #: Set when the scanner was last reached at another address (IR4, owner rulings ID3/ID5): the run writes
+        #: what it reads and resolves, withdraws and supersedes nothing by absence.
+        self._identity_drift = False
         self._report.info(_SITE_RUN_STARTED, "RUN_STARTED", "Anchore collection started.")
         try:
             credential = _resolve(self.config)
@@ -468,7 +471,8 @@ class AnchoreCollector(CollectorBase):
         if self._shortfalls:
             # The first shortfall names the reason; the message lists each, in the order they happened.
             codes = list(dict.fromkeys(self._shortfalls))
-            self._report.scope_done(account, "partial", reason=codes[0].lower(), message=("Not read or not written: " if self._refused else "Not read: ") + ", ".join(codes) + ".")
+            reason = "identity_drift" if "IDENTITY_DRIFT" in codes else codes[0].lower()
+            self._report.scope_done(account, "partial", reason=reason, message=("Not read or not written: " if self._refused else "Not read: ") + ", ".join(codes) + ".")
         else:
             self._report.scope_done(account, "complete")
 
@@ -588,10 +592,15 @@ class AnchoreCollector(CollectorBase):
         # installations were given one name. The collector cannot tell which, so it is never silent (req-anchore-connection-7).
         last_root, here = store.last_api_root(credential.scanner_key), canonical_root(credential.base_url)
         if last_root is not None and last_root != here:
+            # Identity drift (IR4; owner rulings ID3 and ID5, 2026-12-07): the baseline is the address on the scanner's
+            # own node, which this run's write moves, so the hold lasts this run only. Everything read is written; nothing
+            # is resolved, withdrawn or superseded by absence, and the account scope ends partial, reason identity_drift.
+            self._identity_drift = True
+            self._shortfalls.append("IDENTITY_DRIFT")
             self._report.warn(
                 _SITE_ADDRESS_CHANGED,
                 "INSTANCE_ADDRESS_CHANGED",
-                f"{credential.qualified}: this instance name and account were last read at another address. If it is the same Anchore installation reached another way, nothing is wrong. If it is a different installation, give it its own instance_name: under one name the two share a scanner and resolve each other's findings.",
+                f"{credential.qualified}: this instance name and account were last read at another address. This run writes what it reads but resolves and withdraws nothing by absence, and ends partial (identity_drift); the next run at this address resolves as usual. If it is the same Anchore installation reached another way, nothing is wrong. If it is a different installation, give it its own instance_name: under one name the two share a scanner.",
                 message_data={"credential": credential.qualified, "previous_api_root": last_root, "api_root": here},
             )
 
@@ -810,6 +819,8 @@ class AnchoreCollector(CollectorBase):
             # An entry that could not be stored may be a finding already held, so absence from this
             # read proves nothing: nothing of this image is resolved.
             not_read.append({"scope": f"resolution:{digest}", "reason": f"{result.skipped_entries} entry(ies) could not be stored, so findings absent from this read were not resolved"})
+        elif self._identity_drift:
+            not_read.append({"scope": f"resolution:{digest}", "reason": "identity drift (the instance was reached at another address): findings absent from this read were not resolved"})
         else:
             for row in store.current_findings(credential.scanner_key, digest):
                 if (row.vulnerability_id, row.package_key) not in result.seen_keys:
@@ -1184,8 +1195,12 @@ class AnchoreCollector(CollectorBase):
             return
         tags = decompose.image_tags(image)
         held = store.current_policy_evaluations(credential.scanner_key, digest)
-        # A verdict under a tag the image record no longer lists has been replaced: the record was read.
+        # A verdict under a tag the image record no longer lists has been replaced: the record was read. Not on identity
+        # drift, when an absence proves nothing (IR4).
         gone = [row for row in held if row.evaluated_tag not in tags]
+        if self._identity_drift and gone:
+            not_read.append({"scope": f"policy:{digest}:supersession", "reason": f"identity drift (the instance was reached at another address): {len(gone)} verdict(s) under tags the image no longer lists were not superseded"})
+            gone = []
         if not tags:
             # Anchore evaluates under a tag, so an image it lists no tag for has no evaluation to read.
             # That is nothing there, not something unread; the run's log gives the count.
@@ -1273,6 +1288,8 @@ class AnchoreCollector(CollectorBase):
         if unusable:
             # An entry that could not be stored may be a statement already held, so its absence proves nothing.
             not_read.append({"scope": f"{scope}:withdrawal", "reason": f"{unusable} annotation(s) had no usable uuid or vulnerability id and were not stored, so annotations absent from this read were not withdrawn"})
+        elif self._identity_drift:
+            not_read.append({"scope": f"{scope}:withdrawal", "reason": "identity drift (the instance was reached at another address): annotations absent from this read were not withdrawn"})
         else:
             for number, row in enumerate(store.current_vex_annotations(credential.scanner_key, "image", digest)):
                 if row.annotation_id not in staged:

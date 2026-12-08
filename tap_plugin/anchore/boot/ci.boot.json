@@ -1,5 +1,10 @@
 {
   "version": 1,
+  "identity": {
+    "grid_id": "environment",
+    "secret_key": "environment",
+    "note": "CI: TAP_GRID_ID and SECRET_KEY come from the environment, and no initializer runs (tap#1731, tap#1759)."
+  },
   "description": "anchore CI record (req-boot-bootstrap-ci-record, tap#365): the stack this plugin's own tests run in, and the one claim per-plugin CI is allowed to make: that anchore is correct against the dependencies it DECLARES and nothing else. Install set is exactly the depends_on closure plus anchore itself: computing_core and compliance_core, and aws_core, an OPTIONAL dependency installed here so the ECS link (req-anchore-shared) is tested against the real aws_core container type and not a stand-in; aws_core declares no dependencies of its own; the consumer flips the self entry to editable so the CHECKOUT under test runs, not the pinned revision. Population is empty: the GRIFT this plugin ships is its dimension seed and its pages bundle, which install applies. DELIBERATELY EXCLUDED: every other plugin, all credentials, all required_secrets, and any population step that reaches the network, so a fork can run this lane and a nightly cannot flake on a third party (req-boot-bootstrap-ci-record-5). Reproduce CI exactly: spawn --from 'git+https://github.com/unified-systems-com/anchore-tap@v0.1.0#ci' --dev-plugins anchore",
   "install": {
     "plugins": [
@@ -9,8 +14,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/computing-core-tap",
-          "rev": "v0.13.0",
-          "commit": "273aeb91d879758692980d1fb8e8f7ccd1e69ff8"
+          "rev": "v0.13.1",
+          "commit": "b41a1daeaa3899820e00a826546485ec2ddbe2cb"
         }
       },
       {
@@ -19,8 +24,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/compliance-core-tap",
-          "rev": "v0.9.1",
-          "commit": "e7b30df7fc244888d8df07201c51ba1849b30cd0"
+          "rev": "v0.9.3",
+          "commit": "0a1c25ab5747d93f412f42f118e3efb1f195bc14"
         }
       },
       {
@@ -29,8 +34,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/aws-core-tap",
-          "rev": "v0.10.2",
-          "commit": "6776bbfa9175ae42f8031ccfcf4718fcda6eaddc"
+          "rev": "v0.10.5",
+          "commit": "1ba8e7b69367072382827d70971465adcee4b5af"
         }
       },
       {
@@ -40,7 +45,7 @@
           "type": "git",
           "url": "https://github.com/unified-systems-com/anchore-tap",
           "rev": "v0.3.3",
-          "commit": "82533ec2c5ca3a0f9a290fb63fd88b470ebcf649"
+          "commit": "0a2da602da70a9add3a2bbc1df7901cab31bfb8a"
         }
       }
     ]
