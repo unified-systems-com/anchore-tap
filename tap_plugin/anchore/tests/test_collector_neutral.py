@@ -121,6 +121,25 @@ class TestWritten:
         assert by_vuln["CVE-2024-0001"].pk == Package.objects.get(name="libx").entity_id
         assert by_vuln["CVE-2024-0002"].entity_type == "computing_core__host"
 
+    @pytest.mark.spec("req-anchore-neutral-8")
+    def test_each_neutral_finding_is_found_on_its_image_host(self, secrets, monkeypatch):
+        run_against(monkeypatch, Instance())
+        host = Host.objects.get(stable_id=DIGEST)
+        found = edges(neutral.FOUND_ON)
+        assert len(found) == 2 and {e.to_entity_id for e in found} == {host.entity_id}
+        assert {e.from_entity_id for e in found} == set(ComplianceFinding.objects.values_list("entity_id", flat=True))
+        assert all(e.properties in ({}, None) for e in found)
+
+    @pytest.mark.spec("req-anchore-neutral-8")
+    def test_a_finding_a_package_carries_is_still_found_on_the_image(self, secrets, monkeypatch):
+        """The carrier is what the finding is about; where it was found is the image either way."""
+        from tap_plugin.anchore.tests.test_collector_sbom_inventory import instance
+
+        run_against(monkeypatch, instance())
+        host = Host.objects.get(stable_id=DIGEST)
+        assert {e.to_entity_id for e in edges(neutral.FOUND_ON)} == {host.entity_id}
+        assert len(edges(neutral.FOUND_ON)) == ComplianceFinding.objects.count()
+
     def test_it_concerns_the_vulnerability_with_the_fix_on_the_edge(self, secrets, monkeypatch):
         run_against(monkeypatch, Instance())
         by_vuln = {e.to_entity.name: e.properties for e in edges("CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core")}
@@ -132,7 +151,7 @@ class TestWritten:
         run_against(monkeypatch, instance)
         run_against(monkeypatch, instance)
         assert ComplianceFinding.objects.count() == 2 and ComplianceVulnerability.objects.count() == 2
-        for slug in ("DETAILS_COMPLIANCE_FINDING__anchore", "CARRIES_COMPLIANCE_FINDING__compliance_core", "CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core"):
+        for slug in ("DETAILS_COMPLIANCE_FINDING__anchore", "CARRIES_COMPLIANCE_FINDING__compliance_core", "CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core", neutral.FOUND_ON):
             assert len(edges(slug)) == 2, slug
 
     def test_a_finding_that_resolves_closes_its_neutral_finding(self, secrets, monkeypatch):
