@@ -364,7 +364,8 @@ class GridFacts:
     fix_states: Counter[str] = field(default_factory=Counter)
     carriers: Counter[str] = field(default_factory=Counter)
     runs_image: Counter[str] = field(default_factory=Counter)
-    seen: set[str] = field(default_factory=set)
+    #: Every identifying value read, mapped to a fixed, values-free description of its kind (for the refusal).
+    seen: dict[str, str] = field(default_factory=dict)
 
 
 def _live_edges(slug: str) -> Any:
@@ -373,14 +374,15 @@ def _live_edges(slug: str) -> Any:
     return Edge.objects.filter(edge_type=slug, entity__deleted_at__isnull=True)
 
 
-def _remember(seen: set[str], *values: Any) -> None:
+def _remember(seen: dict[str, str], kind: str, *values: Any) -> None:
+    """Guard each value of at least four characters, filed under ``kind``, a fixed phrase that names no value."""
     for value in values:
         if isinstance(value, str) and len(value) >= 4:
-            seen.add(value)
+            seen.setdefault(value, kind)
         elif isinstance(value, (list, tuple, set)):
-            _remember(seen, *value)
+            _remember(seen, kind, *value)
         elif isinstance(value, dict):
-            _remember(seen, *value.values())
+            _remember(seen, kind, *value.values())
 
 
 def _scheme(api_root: Any) -> str:
@@ -398,7 +400,7 @@ def _flag(value: Any) -> str:
     )
 
 
-def _image_inventories(findings: Iterable[Any], seen: set[str]) -> tuple[dict[Any, Any], dict[Any, list[Purl]]]:
+def _image_inventories(findings: Iterable[Any], seen: dict[str, str]) -> tuple[dict[Any, Any], dict[Any, list[Purl]]]:
     """Each finding's image host (by its found-on-image edge) and, per host, the purls of the packages it installs."""
     from tap_plugin.computing_core.models.package import Package
 
@@ -417,7 +419,7 @@ def _image_inventories(findings: Iterable[Any], seen: set[str]) -> tuple[dict[An
         installs[host].append(package)
     package_ids = {p for ps in installs.values() for p in ps}
     purls = dict(Package.objects.filter(entity_id__in=package_ids).values_list("entity_id", "purl"))
-    _remember(seen, list(purls.values()))
+    _remember(seen, "an installed package's purl", list(purls.values()))
     inventories = {
         host: [p for p in (parse_purl(purls.get(pid)) for pid in ids) if p is not None]
         for host, ids in installs.items()
@@ -442,16 +444,19 @@ def gather() -> GridFacts:
     )
     for scanner in scanners:
         key = scanner["scanner_key"]
-        _remember(seen, key, scanner["instance_name"], scanner["account"], scanner["api_root"])
+        _remember(seen, "the scanner key", key)
+        _remember(seen, "the instance name", scanner["instance_name"])
+        _remember(seen, "the account", scanner["account"])
+        _remember(seen, "the instance address", scanner["api_root"])
         host = urlsplit(scanner["api_root"] or "").hostname
-        _remember(seen, host)
+        _remember(seen, "the instance host name", host)
         one = ScannerFacts(scheme=_scheme(scanner["api_root"]))
         runs = AnchoreScanRun.objects.filter(scanner_key=key, finished_at__isnull=False)
         one.runs = runs.count()
         latest = runs.order_by("-finished_at").first()
         if latest is not None:
             settings = latest.settings if isinstance(latest.settings, dict) else {}
-            _remember(seen, settings)
+            _remember(seen, "a run setting (a selector or the run configuration id)", settings)
             scope = settings.get("scope") if isinstance(settings.get("scope"), dict) else {}
             create = settings.get("create") if isinstance(settings.get("create"), dict) else {}
             one.settings = {
@@ -479,7 +484,11 @@ def gather() -> GridFacts:
                     # string made a bare label such as "inventory" read as a leaked value).
                     scope = entry.get("scope")
                     if isinstance(scope, str):
-                        _remember(seen, [part for part in scope.split(":") if part not in SCOPE_WORDS])
+                        _remember(
+                            seen,
+                            "an id inside a not-read scope",
+                            [part for part in scope.split(":") if part not in SCOPE_WORDS],
+                        )
                     one.not_read[(scope_shape(entry.get("scope")), reason_shape(entry.get("reason")))] += 1
         findings = AnchoreFinding.objects.filter(scanner_key=key, state="current")
         rows = list(
@@ -497,7 +506,9 @@ def gather() -> GridFacts:
                 one.package_skeletons[skeleton(purl)] += 1
         for entity_id, kind, target, purl_text, fix, will_not_fix, suggested in rows:
             # Anchore's fixed word for "no fix" is vocabulary the report prints, not a value of the instance's.
-            _remember(seen, target, purl_text, None if fix == _NO_FIX else fix, suggested)
+            _remember(seen, "an image digest", target)
+            _remember(seen, "a finding's purl", purl_text)
+            _remember(seen, "a fix version", None if fix == _NO_FIX else fix, suggested)
             if fix is None:
                 one.fix["not returned (null)"] += 1
             elif isinstance(fix, str) and fix.strip() == _NO_FIX:
@@ -618,7 +629,9 @@ def gather() -> GridFacts:
             where = "an image Anchore does not record"
         facts.runs_image[f"from {owner} · to {where}"] += 1
     _remember(
-        seen, list(Host.objects.filter(entity_id__in={t for _, t in targets}).values_list("stable_id", flat=True))
+        seen,
+        "a runs-image host id",
+        list(Host.objects.filter(entity_id__in={t for _, t in targets}).values_list("stable_id", flat=True)),
     )
     return facts
 
@@ -685,7 +698,9 @@ def report(facts: GridFacts, plugin_version: str) -> str:
     out += ["", "Nodes:", ""]
     out += _table(((k, "type not installed" if v is None else v) for k, v in facts.nodes.items()), ("type", "live"))
     text = "\n".join(out) + "\n"
-    leaked = sorted(value for value in facts.seen if value in text)
+    leaked = [kind for value, kind in facts.seen.items() if value in text]
     if leaked:
-        raise Leak(f"the report would print {len(leaked)} value(s) it read; nothing was printed")
+        # Name the kinds, never the values, so a refusal can be diagnosed without a bypass (ANCHORE-6).
+        kinds = ", ".join(f"{kind} ({count})" for kind, count in sorted(Counter(leaked).items()))
+        raise Leak(f"the report would print {len(leaked)} value(s) it read: {kinds}; nothing was printed")
     return text

@@ -164,7 +164,10 @@ class TestNoValue:
         # A shape that slipped a read value through: the image digest the findings were read from.
         monkeypatch.setattr(check, "skeleton", lambda purl: DIGEST)
         out = io.StringIO()
-        with pytest.raises(CommandError, match="refused: the report would print"):
+        with pytest.raises(
+            CommandError,
+            match=r"refused: the report would print 1 value\(s\) it read: an image digest \(1\); nothing was printed",
+        ):
             call_command("anchore_field_check", operator=_operator("grid.read").username, stdout=out)
         assert out.getvalue() == ""
 
