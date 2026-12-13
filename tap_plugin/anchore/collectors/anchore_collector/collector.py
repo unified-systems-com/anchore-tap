@@ -221,7 +221,7 @@ class _Scanner:
     #: Package keys this scanner created from findings, and the image findings joined to their SBOM document.
     packages_created: dict[tuple[str, str, str, str], str] = field(default_factory=dict)
     sbom_links: int = 0
-    #: (index digest, platform image digest) of each INDEXES_PLATFORM_IMAGE edge this scanner staged.
+    #: (index digest, platform image digest) of each INDEXES_PLATFORM_IMAGE__computing_core edge this scanner staged.
     platform_of: set[tuple[str, str]] = field(default_factory=set)
     #: Images whose vulnerabilities response named a base image, and images read without the base parameter.
     images_with_base: int = 0
@@ -987,7 +987,7 @@ class AnchoreCollector(CollectorBase):
                     continue
                 out.platform_of.add((digest, image))
                 self._ensure_host(out, image, f"{ref}:p{position}:host", shared)
-                out.edges.append(decompose.edge_between_keys(f"{ref}:p{position}", "INDEXES_PLATFORM_IMAGE__anchore", "computing_core__host", decompose.host_key(digest), "computing_core__host", decompose.host_key(image)))
+                out.edges.append(decompose.edge_between_keys(f"{ref}:p{position}", "INDEXES_PLATFORM_IMAGE__computing_core", "computing_core__host", decompose.host_key(digest), "computing_core__host", decompose.host_key(image)))
             several += len([image for image in analyzed if image != digest]) > 1
         if out.platform_of:
             self._report.info(_SITE_PARENT_DIGEST, "RUNNING_DIGESTS_MATCHED_BY_PARENT", f"{credential.qualified}: {len({index for index, _ in out.platform_of})} running digest(s) were matched to analyzed image(s) by parent_digest; {several} runtime record(s) had more than one analyzed image under their digest and all were read.", message_data={"indexes": len({index for index, _ in out.platform_of}), "links": len(out.platform_of), "records_with_several": several})

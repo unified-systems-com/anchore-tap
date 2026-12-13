@@ -33,7 +33,7 @@ def settings(running_only: bool = True, **over) -> scope.Settings:
 
 
 def platform_edges() -> set[tuple[str, str]]:
-    return {(Host.objects.get(entity_id=e.from_entity_id).stable_id, Host.objects.get(entity_id=e.to_entity_id).stable_id) for e in Edge.objects.filter(edge_type="INDEXES_PLATFORM_IMAGE__anchore")}
+    return {(Host.objects.get(entity_id=e.from_entity_id).stable_id, Host.objects.get(entity_id=e.to_entity_id).stable_id) for e in Edge.objects.filter(edge_type="INDEXES_PLATFORM_IMAGE__computing_core")}
 
 
 class TestSelection:
