@@ -11,6 +11,7 @@
     "inventory_max_age_hours",
     "limits",
     "create",
+    "sbom",
     "annotation_excluded_keys"
   ],
   "properties": {
@@ -133,7 +134,7 @@
       ]
     },
     "create": {
-      "description": "Which runtime records the collector writes as nodes beyond its own observation (req-anchore-scope, req-anchore-shared). Both keys are required. Strict: no other key is accepted.",
+      "description": "Which records the collector writes as nodes beyond its own observation (req-anchore-scope, req-anchore-shared, req-anchore-sbom). kubernetes and ecs are required. packages_from_findings is the one optional key, default true, by the owner's explicit ruling (George, Q92 D1c, 2026-12-13), the stated exception to explicit-over-silent. Strict: no other key is accepted.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -144,11 +145,30 @@
         "ecs": {
           "description": "True creates the aws_core ECS container, task, service and cluster nodes the grid does not have yet for the selected containers, from what Anchore reported; a node the grid holds is not written. It accepts known hazards (a write race with the AWS collector, placeholder container names, no check for a node the AWS collector retired): read req-anchore-shared, 'Concerns to recognise in the field', before turning it on.",
           "type": "boolean"
+        },
+        "packages_from_findings": {
+          "description": "True (the default, by the owner's ruling Q92 D1c): where a finding's package (ecosystem, distro, name, version) is neither in its image's parsed SBOM nor anywhere on the grid, the package is created from the finding with its key fields only, and the finding is joined to it. False joins only to packages that exist. Optional: the one setting with a default.",
+          "type": "boolean",
+          "default": true
         }
       },
       "required": [
         "kubernetes",
         "ecs"
+      ]
+    },
+    "sbom": {
+      "description": "How the collector treats the SBOMs Anchore serves (req-anchore-sbom, George Q97, 2026-12-13). Required. Strict: no other key is accepted.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plaintext_sources": {
+          "description": "Whether a CycloneDX SBOM fetched over plain http (an instance read at an http:// address) may be parsed as source-authenticated. It takes effect only where the installation also allows it (computing_core: TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow); the run report says which applied. False records such a document without parsing it. Required, no default: a TLS-verified fetch is parsed whatever this says.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "plaintext_sources"
       ]
     },
     "annotation_excluded_keys": {
