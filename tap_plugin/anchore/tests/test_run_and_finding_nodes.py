@@ -199,7 +199,7 @@ class TestFinding:
     def test_edges_to_the_image_and_package(self):
         finding = _create("anchore__anchore_finding", FINDING)
         host = _create("computing_core__host", {"stable_id": "image-under-test", "kind": "container"}, dimensions={"tap.computing.host_type": "assert"})
-        package = _create("computing_core__package", {"ecosystem": "deb", "name": "openssl", "version": "1.1.1"})
+        package = _create("computing_core__package", {"ecosystem": "deb", "distro": "debian", "name": "openssl", "version": "1.1.1"})
         for target, slug in ((host, "FOUND_ON_IMAGE__anchore"), (package, "FOUND_IN_PACKAGE__anchore")):
             edge = create_edge(finding.entity, target.entity, slug)
             assert dimension_view(edge.entity).get("anchore.area") == "finding", slug
@@ -221,7 +221,7 @@ class TestFinding:
 
     def test_an_edge_to_the_wrong_type_is_refused(self):
         finding = _create("anchore__anchore_finding", FINDING)
-        package = _create("computing_core__package", {"ecosystem": "deb", "name": "openssl", "version": "1.1.1"})
+        package = _create("computing_core__package", {"ecosystem": "deb", "distro": "debian", "name": "openssl", "version": "1.1.1"})
         with pytest.raises(InvalidEdgeError):
             create_edge(finding.entity, package.entity, "FOUND_ON_IMAGE__anchore")
 

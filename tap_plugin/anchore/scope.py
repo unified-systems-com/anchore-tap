@@ -39,6 +39,10 @@ class Settings:
     inventory_max_age_hours: int = DEFAULT_MAX_AGE_HOURS
     create_kubernetes: bool = True
     create_ecs: bool = False
+    #: Create a finding's package from the finding where no parsed SBOM or grid row holds it (George, Q92 D1c).
+    create_packages_from_findings: bool = True
+    #: Parse an SBOM fetched over plain http, where the installation allows it (George, Q97d).
+    sbom_plaintext_sources: bool = False
     #: The largest response body read, in bytes (req-anchore-limits-1).
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_MIB * MIB
     #: Minutes a run may keep starting reads, from ``limits.run_time``; None is the stated
@@ -66,6 +70,9 @@ class Settings:
             inventory_max_age_hours=data["inventory_max_age_hours"],
             create_kubernetes=create["kubernetes"],
             create_ecs=create["ecs"],
+            # The one setting with a default: on, by the owner's explicit ruling (Q92 D1c, 2026-12-13).
+            create_packages_from_findings=create.get("packages_from_findings", True),
+            sbom_plaintext_sources=data["sbom"]["plaintext_sources"],
         )
 
     @property
@@ -82,7 +89,8 @@ class Settings:
                 "repository_prefixes": list(self.repository_prefixes),
             },
             "inventory_max_age_hours": self.inventory_max_age_hours,
-            "create": {"kubernetes": self.create_kubernetes, "ecs": self.create_ecs},
+            "create": {"kubernetes": self.create_kubernetes, "ecs": self.create_ecs, "packages_from_findings": self.create_packages_from_findings},
+            "sbom": {"plaintext_sources": self.sbom_plaintext_sources},
             "limits": {"max_response_mib": self.max_response_bytes // MIB, "run_time": run_time(self.max_run_minutes), "max_batch_rows": self.max_batch_rows},
         }
 

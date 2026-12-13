@@ -39,6 +39,7 @@ import copy
 import json
 import time
 import uuid
+from urllib.parse import unquote
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
@@ -54,7 +55,10 @@ from tap_cares.secrets.models import SecretRef
 from tap_cares.secrets.registry import resolve_secret
 from tap_grid.grift.upgrade import build_header
 from tap_plugin.anchore import batching, kubernetes, neutral, scopes
+from tap_plugin.computing_core.package_identity import from_purl
 from tap_plugin.computing_core.sbom import SbomParseError, Verification, parse_cyclonedx
+from tap_plugin.computing_core.sbom.parser import PACKAGE_PURL_TYPES
+from tap_plugin.computing_core.sbom.verification import PLAINTEXT_SOURCES_ENV, plaintext_sources_allowed
 from tap_plugin.anchore import scope as scoping
 from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail, check_pass
 from tap_plugin.anchore.client import TOTAL_BUDGET_SECONDS, ClientError, ReadOnlyClient, fill
@@ -92,6 +96,9 @@ _SITE_BASE_IMAGE = "57eb"
 _SITE_RUN_LIMIT = "49b9"
 _SITE_PARENT_DIGEST = "7591"
 _SITE_SBOM_PARSED = "dc6c"
+_SITE_PACKAGE_JOINS = "63b0"
+_SITE_SBOM_PLAINTEXT = "44c2"
+_SITE_SBOM_LINKS = "932c"
 _SITE_BATCHES = "c9cb"
 _SITE_POLICY = "0c47"
 _SITE_VEX = "2bfb"
@@ -205,6 +212,15 @@ class _Scanner:
     sboms_parsed: int = 0
     sboms_staged: int = 0
     package_links: int = 0
+    #: SBOMs parsed over plain http (the run asked and the installation allowed it), and ones the installation refused.
+    sboms_plaintext: int = 0
+    sboms_plaintext_refused: int = 0
+    #: How each image finding met its package (req-anchore-sbom-6, George Q92): in its image's parsed SBOM, elsewhere
+    #: on the grid, created from the finding, not created (setting off), or with no package identity in its purl.
+    package_joins: dict[str, int] = field(default_factory=dict)
+    #: Package keys this scanner created from findings, and the image findings joined to their SBOM document.
+    packages_created: dict[tuple[str, str, str, str], str] = field(default_factory=dict)
+    sbom_links: int = 0
     #: (index digest, platform image digest) of each INDEXES_PLATFORM_IMAGE edge this scanner staged.
     platform_of: set[tuple[str, str]] = field(default_factory=set)
     #: Images whose vulnerabilities response named a base image, and images read without the base parameter.
@@ -364,6 +380,38 @@ def move_instance_name_to_envelope(settings: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+def require_sbom_setting(settings: dict[str, Any]) -> dict[str, Any]:
+    """Run configuration version 3 -> 4: ``sbom.plaintext_sources`` is required (George, Q97d, 2026-12-13).
+
+    The choice is the operator's, with no default (explicit over silent), so a version 3 configuration
+    is refused until it states it. ``create.packages_from_findings`` came with this version too, and
+    has a default by the owner's ruling (Q92 D1c), so it needs nothing here.
+    """
+    if not isinstance(settings.get("sbom"), dict) or "plaintext_sources" not in settings["sbom"]:
+        raise ValueError(
+            "sbom.plaintext_sources is now required: set it to true to parse SBOMs from an instance read over plain http "
+            "(where the installation allows it, TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow), or false to record them "
+            "without parsing, then save the configuration again"
+        )
+    return settings
+
+
+@dataclass
+class ImageSbom:
+    """What one image's CycloneDX SBOM gave this run: its packages and the document that was parsed (empty when none)."""
+
+    #: Purl -> package key (ecosystem, distro, name, version), for the image's parsed packages.
+    packages: dict[str, tuple[str, str, str, str]] = field(default_factory=dict)
+    #: The one distribution the parsed document states for the image (its operating system), or "".
+    distro: str = ""
+    #: The content digest of the CycloneDX document parsed for this image in this run, or None.
+    parsed_content: str | None = None
+
+    @property
+    def keys(self) -> set[tuple[str, str, str, str]]:
+        return set(self.packages.values())
+
+
 class AnchoreCollector(CollectorBase):
     """Collect vulnerability findings, SBOMs and inventory from the Anchore instance and account one run configuration names."""
 
@@ -372,11 +420,12 @@ class AnchoreCollector(CollectorBase):
 
     # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 3
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 4
     # Version 2 added the required instance_name (anchore-tap#106); version 3 moved it to the envelope (ruled
     # 2026-12-06). A step sees only the settings, never the envelope: a version 1 configuration passes, and one
     # still holding the name is refused until the operator moves it, so a name is never discarded unseen.
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope}
+    # Version 4 requires sbom.plaintext_sources (Q97d) and refuses a configuration that does not state it.
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope, 4: require_sbom_setting}
     # Two runs of one configuration read the same scanner and would resolve each other's findings
     # from reads taken at different times, so they do not overlap.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
@@ -751,7 +800,18 @@ class AnchoreCollector(CollectorBase):
             if count:
                 self._shortfall(site, code, f"{credential.qualified}: {count} {what} did not return a usable answer; each is listed as not read on the scan run, and what they would have updated was left as it was.", message_data={"count": count})
         if out.sboms_parsed:
-            self._report.info(_SITE_SBOM_PARSED, "SBOMS_PARSED", f"{credential.qualified}: {out.sboms_parsed} CycloneDX SBOM(s) parsed as source-authenticated; the inventory of {out.sboms_staged} was written ({len(out.inventory_refs)} row(s)); {out.package_links} finding(s) joined to a package.", message_data={"parsed": out.sboms_parsed, "staged": out.sboms_staged, "rows": len(out.inventory_refs), "package_links": out.package_links})
+            self._report.info(_SITE_SBOM_PARSED, "SBOMS_PARSED", f"{credential.qualified}: {out.sboms_parsed} CycloneDX SBOM(s) parsed as source-authenticated ({out.sboms_plaintext} over plain http); the inventory of {out.sboms_staged} was written ({len(out.inventory_refs)} row(s)).", message_data={"parsed": out.sboms_parsed, "plaintext": out.sboms_plaintext, "staged": out.sboms_staged, "rows": len(out.inventory_refs)})
+        if out.sboms_plaintext:
+            # Parsed over plain http because the run asked and the installation allowed it; never silent (Q97c, Q97d).
+            self._report.warn(_SITE_SBOM_PLAINTEXT, "SBOMS_PARSED_OVER_PLAINTEXT", f"{credential.qualified}: {out.sboms_plaintext} SBOM(s) were parsed though fetched over plain http (sbom.plaintext_sources is true and {PLAINTEXT_SOURCES_ENV}=allow); nothing ties their bytes to the instance, and each document records its transport as plaintext.", message_data={"plaintext": out.sboms_plaintext})
+        if out.sboms_plaintext_refused:
+            self._report.warn(_SITE_SBOM_PLAINTEXT, "SBOMS_PLAINTEXT_REFUSED", f"{credential.qualified}: sbom.plaintext_sources is true, but this installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV}), so {out.sboms_plaintext_refused} SBOM(s) were recorded and not parsed.", message_data={"refused": out.sboms_plaintext_refused})
+        if out.package_joins:
+            # How each finding met its package, by the full key (Q92); a finding with no package identity is counted, not dropped.
+            joins = ", ".join(f"{count} {how}" for how, count in sorted(out.package_joins.items()))
+            self._report.info(_SITE_PACKAGE_JOINS, "PACKAGE_JOINS", f"{credential.qualified}: {out.package_links} finding(s) joined to a package ({joins}); {len(out.packages_created)} package(s) created from findings.", message_data={"links": out.package_links, "joins": dict(sorted(out.package_joins.items())), "created": len(out.packages_created)})
+        if out.sbom_links:
+            self._report.info(_SITE_SBOM_LINKS, "FINDINGS_LINKED_TO_SBOM", f"{credential.qualified}: {out.sbom_links} finding(s) joined to the SBOM document parsed for their image.", message_data={"links": out.sbom_links})
         if out.hosts_created:
             self._report.info(_SITE_HOST_CREATED, "IMAGE_HOSTS_CREATED", f"{credential.qualified}: {out.hosts_created} image host(s) did not exist on the grid and were written with only their digest.")
         if out.unlinked_images:
@@ -838,10 +898,11 @@ class AnchoreCollector(CollectorBase):
         self._ensure_host(out, digest, f"{tag}:h{index}", shared)
         self._vulnerabilities(out, result.nodes, shared)
         self._link_image(out, result.nodes, digest, shared)
-        packages = self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
-        self._link_packages(out, result.nodes, packages)
-        self._neutral(out, result.nodes, digest, packages, shared)
-        self._vex(client, credential, extract, by_id["image_vuln_annotations"], digest, run_id, f"{tag}:x{index}", out, result.nodes, packages, read, not_read, shared)
+        sbom = self._sboms(client, credential, by_id, digest, f"{tag}:d{index}", out, read, not_read, shared)
+        joined = self._link_packages(credential, out, result.nodes, sbom, f"{tag}:k{index}")
+        self._link_sbom(out, result.nodes, sbom)
+        self._neutral(out, result.nodes, digest, joined, shared)
+        self._vex(client, credential, extract, by_id["image_vuln_annotations"], digest, run_id, f"{tag}:x{index}", out, result.nodes, sbom.keys, read, not_read, shared)
         tally.dropped.extend(result.dropped_fields)
         tally.skipped += result.skipped_entries
         tally.duplicates += result.duplicate_entries
@@ -1233,7 +1294,7 @@ class AnchoreCollector(CollectorBase):
             out.nodes.append(decompose.superseded_policy_node(row, f"{ref}:s{number}"))
             out.policy_superseded += 1
 
-    def _vex(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source, digest: str, run_id: str, ref: str, out: _Scanner, findings: list[dict[str, Any]], packages: dict[str, tuple[str, str, str]], read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> None:
+    def _vex(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source, digest: str, run_id: str, ref: str, out: _Scanner, findings: list[dict[str, Any]], packages: set[tuple[str, str, str, str]], read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> None:
         """Read the VEX annotations Anchore holds on an image and link each to what it is about (req-anchore-vex).
 
         One read per image. Each annotation is joined to the findings of this read that carry its
@@ -1263,9 +1324,9 @@ class AnchoreCollector(CollectorBase):
         by_uuid: dict[str, list[str]] = {}
         for finding in findings:
             by_uuid.setdefault(finding["node"].get("annotation_uuid") or "", []).append(finding["entity"]["ref"])
-        by_name: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
-        for key in packages.values():
-            by_name.setdefault((key[1], key[2]), []).append(key)
+        by_name: dict[tuple[str, str], list[tuple[str, str, str, str]]] = {}
+        for key in sorted(packages):
+            by_name.setdefault((key[2], key[3]), []).append(key)
         # A record this run's findings created is as linkable as one the grid held. An annotation about a
         # vulnerability no finding names creates none: it links only where the record exists.
         named = {node["node"]["vulnerability_id"] for node in staged.values()}
@@ -1281,8 +1342,7 @@ class AnchoreCollector(CollectorBase):
                 out.edges.append(decompose.edge_to_key(f"{node_ref}:vuln", "ABOUT_VULNERABILITY__anchore", node_ref, "compliance_core__compliance_vulnerability", {"vuln_id": node["node"]["vulnerability_id"]}))
             named = by_name.get((node["node"]["package_name"] or "", node["node"]["package_version"] or ""), [])
             if len(named) == 1:
-                ecosystem, name, version = named[0]
-                out.edges.append(decompose.edge_to_key(f"{node_ref}:package", "ABOUT_PACKAGE__anchore", node_ref, "computing_core__package", {"ecosystem": ecosystem, "name": name, "version": version}))
+                out.edges.append(decompose.edge_to_key(f"{node_ref}:package", "ABOUT_PACKAGE__anchore", node_ref, "computing_core__package", decompose.package_key(named[0])))
         out.vex_annotations += len(staged)
         out.vex_unusable += unusable
         if unusable:
@@ -1429,11 +1489,11 @@ class AnchoreCollector(CollectorBase):
                 out.unscored[vuln_id] = staged
             out.vulnerabilities.add(vuln_id)
 
-    def _neutral(self, out: _Scanner, findings: list[dict[str, Any]], digest: str, packages: dict[str, tuple[str, str, str]], shared: _Shared) -> None:
+    def _neutral(self, out: _Scanner, findings: list[dict[str, Any]], digest: str, joined: dict[str, tuple[tuple[str, str, str, str], bool]], shared: _Shared) -> None:
         """Write the neutral finding beside each Anchore finding, with the edges that shape needs (req-anchore-neutral-1, -2, -8).
 
         The component that carries it is the package the finding's purl names, where the image's
-        parsed inventory holds it, and otherwise the image itself. A finding has one carrier: the
+        parsed inventory holds it (``joined`` says so), and otherwise the image itself. A finding has one carrier: the
         choice is made when the neutral finding is first written and a finding that has a carrier
         gains no second, so one finding is never counted under both its image and its package.
         """
@@ -1450,9 +1510,9 @@ class AnchoreCollector(CollectorBase):
             ref = f"{own_ref}:n"
             out.nodes.append(neutral.finding_node(ref, fields, dimensions))
             out.edges.append(decompose.edge(f"{ref}:details", neutral.DETAILS, own_ref, ref))
-            package = packages.get(fields.get("purl") or "")
-            if package is not None:
-                carrier = {"entity_type": "computing_core__package", "key": {"ecosystem": package[0], "name": package[1], "version": package[2]}}
+            join = joined.get(own_ref)
+            if join is not None and join[1]:
+                carrier = {"entity_type": "computing_core__package", "key": decompose.package_key(join[0])}
             elif image:
                 carrier = {"entity_type": "computing_core__host", "key": decompose.host_key(digest)}
             else:
@@ -1483,15 +1543,15 @@ class AnchoreCollector(CollectorBase):
                 out.edges.append(decompose.edge_to_key(f"{ref}:vuln", "ABOUT_VULNERABILITY__anchore", ref, "compliance_core__compliance_vulnerability", {"vuln_id": node["node"]["vulnerability_id"]}))
                 out.vulnerability_links += 1
 
-    def _sboms(self, client: ReadOnlyClient, credential: Credential, by_id: dict[str, Source], digest: str, ref: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> dict[str, tuple[str, str, str]]:
+    def _sboms(self, client: ReadOnlyClient, credential: Credential, by_id: dict[str, Source], digest: str, ref: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> ImageSbom:
         """Record each SBOM format Anchore serves for an image as a document describing the image host.
 
         The body is hashed as received and never stored. The CycloneDX one is also parsed into the
         image's package inventory where it qualifies as source-authenticated (req-anchore-sbom-2).
         The vendor file calls these bodies strings, which they are not, so they are checked only for being JSON.
-        Returns the image's packages by purl, for joining findings to them; empty when nothing was parsed.
+        Returns the image's parsed packages and the document parsed, for the finding joins; empty when nothing was parsed.
         """
-        packages: dict[str, tuple[str, str, str]] = {}
+        sbom = ImageSbom()
         for source_id in decompose.SBOM_FORMATS:
             source = by_id[source_id]
             scope = f"sbom:{decompose.SBOM_FORMATS[source_id]}:{digest}"
@@ -1519,7 +1579,7 @@ class AnchoreCollector(CollectorBase):
             node = decompose.sbom_node(f"{ref}:{source_id}", source_id, reply.body, parsed, digest, credential.instance_name, credential.account)
             content = node["node"]["content_digest"]
             if source_id == "sbom_cyclonedx":
-                staged, packages = self._inventory(credential, digest, reply.body, content, out, shared, not_read)
+                staged, sbom = self._inventory(credential, digest, reply.body, content, out, shared, not_read)
                 if staged:
                     # The parser's own document row and its edge to the host stand in for this plugin's.
                     read.append(scope)
@@ -1545,27 +1605,37 @@ class AnchoreCollector(CollectorBase):
                     out.edges.append(decompose.edge_to_key(edge_ref, "DESCRIBES_HOST__computing_core", doc_ref, "computing_core__host", decompose.host_key(digest)))
                 else:
                     out.edges.append(decompose.edge_between_keys(edge_ref, "DESCRIBES_HOST__computing_core", "computing_core__sbom_document", {"content_digest": content}, "computing_core__host", decompose.host_key(digest)))
-        return packages
+        return sbom
 
-    def _inventory(self, credential: Credential, digest: str, body: bytes, content: str, out: _Scanner, shared: _Shared, not_read: list[dict[str, str]]) -> tuple[bool, dict[str, tuple[str, str, str]]]:
+    def _inventory(self, credential: Credential, digest: str, body: bytes, content: str, out: _Scanner, shared: _Shared, not_read: list[dict[str, str]]) -> tuple[bool, ImageSbom]:
         """Parse a CycloneDX SBOM into the image's inventory with computing_core's parser (req-anchore-sbom-2).
 
-        Returns (whether the parser's rows, its document row included, were staged; the packages by purl).
+        Returns (whether the parser's rows, its document row included, were staged; the image's parsed SBOM).
 
         The document is unsigned. It is parsed as source-authenticated only when that outcome's
         three conditions hold (req-computing-core-sbom-source-auth): this client fetched it, with
-        the operator's credential, over verified TLS. Over plain http it is recorded and not parsed.
+        the operator's credential, over verified TLS. Over plain http it is parsed only where the run
+        configuration asks (``sbom.plaintext_sources``) and the installation allows it
+        (``TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow``), stated to computing_core as a plaintext
+        transport; otherwise it is recorded and not parsed, and the reason says which refused (Q97d).
         A document the grid holds as refused is not read. One a signer verified, or another collector
         recorded, is parsed only to learn its packages for the finding joins: nothing of it is staged,
         so a row another collector wrote is never rewritten. One this plugin already staged for this
         host is not staged again.
         """
-        none: tuple[bool, dict[str, tuple[str, str, str]]] = (False, {})
+        none: tuple[bool, ImageSbom] = (False, ImageSbom())
         if not decompose.OCI_DIGEST.fullmatch(digest):
             return none
+        transport = "tls-verified"
         if credential.plaintext:
-            not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "the instance is read over plain http, so its SBOM is not source-authenticated; it was recorded and not parsed"})
-            return none
+            if not credential.settings.sbom_plaintext_sources:
+                not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "the instance is read over plain http and sbom.plaintext_sources is false, so its SBOM is not source-authenticated; it was recorded and not parsed"})
+                return none
+            if not plaintext_sources_allowed():
+                out.sboms_plaintext_refused += 1
+                not_read.append({"scope": f"sbom-inventory:{digest}", "reason": f"the instance is read over plain http and sbom.plaintext_sources is true, but this installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV}); it was recorded and not parsed"})
+                return none
+            transport = "plaintext"
         if len(credential.scanner_key) > 512:
             not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "the scanner key is too long to name as the document's source; the SBOM was recorded and not parsed"})
             return none
@@ -1578,16 +1648,19 @@ class AnchoreCollector(CollectorBase):
         # derived from the digest stands in, and each edge end that carries it is rewritten to the host's key.
         placeholder = str(uuid.uuid5(uuid.NAMESPACE_URL, f"anchore-image-host:{digest}"))
         try:
-            parsed = parse_cyclonedx(body, host_id=placeholder, verification=Verification("source-authenticated", source=credential.scanner_key))
+            parsed = parse_cyclonedx(body, host_id=placeholder, verification=Verification("source-authenticated", source=credential.scanner_key, transport=transport))
         except (SbomParseError, ValueError, RecursionError) as exc:
             not_read.append({"scope": f"sbom-inventory:{digest}", "reason": f"the CycloneDX document was recorded and not parsed ({str(exc)[:200]})"})
             return none
         out.sboms_parsed += 1
+        out.sboms_plaintext += transport == "plaintext"
         packages = {
-            row.properties["purl"]: (row.properties["ecosystem"], row.properties["name"], row.properties["version"])
+            row.properties["purl"]: (row.properties["ecosystem"], row.properties["distro"], row.properties["name"], row.properties["version"])
             for row in parsed.nodes_of("computing_core__package")
             if isinstance(row.properties.get("purl"), str) and row.properties["purl"]
         }
+        systems = {row.properties.get("os_id") for row in parsed.nodes_of("computing_core__operating_system")}
+        image_distro = next(iter(systems)).lower() if len(systems) == 1 and next(iter(systems)) else ""
         # This scanner's own row: one it staged before (its key is the source), or one this plugin
         # recorded before it could parse (its note). Another scanner's row, of this plugin or any other, is foreign.
         ours = (
@@ -1608,11 +1681,12 @@ class AnchoreCollector(CollectorBase):
         already = ours and bool(state["authenticated_source"]) and store.sbom_describes_host(content, digest)
         if foreign or already:
             if foreign:
-                # Only the packages the grid really holds, under the same purl, can be joined to.
-                packages = store.packages_on_grid(packages)
+                # Only the packages the grid really holds can count as this image's inventory.
+                held = store.packages_on_grid(set(packages.values()))
+                packages = {purl: key for purl, key in packages.items() if key in held}
                 if state is None or state["verified"] is not True:
                     not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "another scanner or collector holds this document unverified, so its row was left as it is and no inventory was written from it"})
-            return False, packages
+            return False, ImageSbom(packages, image_distro, content)
         host_key = {"entity_type": "computing_core__host", "key": decompose.host_key(digest)}
         for row in parsed.nodes:
             if row.ref in out.inventory_refs or row.ref in shared.inventory_refs:
@@ -1639,17 +1713,84 @@ class AnchoreCollector(CollectorBase):
         out.describes.add((content, digest))
         out.inventory_documents.add(content)
         out.sboms_staged += 1
-        return True, packages
+        return True, ImageSbom(packages, image_distro, content)
 
-    def _link_packages(self, out: _Scanner, findings: list[dict[str, Any]], packages: dict[str, tuple[str, str, str]]) -> None:
-        """Join each finding to the package its purl names, among the image's parsed packages (req-anchore-sbom-6)."""
+    def _link_packages(self, credential: Credential, out: _Scanner, findings: list[dict[str, Any]], sbom: ImageSbom, ref: str) -> dict[str, tuple[tuple[str, str, str, str], bool]]:
+        """Join each finding to its package by the full key (ecosystem, distro, name, version) (req-anchore-sbom-6).
+
+        The key is read from the finding's purl by computing_core's own rule (``package_identity``, Q98): the
+        distribution is the purl namespace, else the one distribution the image's parsed SBOM states. The package
+        is looked for in the image's parsed SBOM, then anywhere on the grid (George, Q92 D1b), and otherwise
+        created from the finding with its key fields only, where ``create.packages_from_findings`` is on (Q92
+        D1c). Returns, per finding ref, the key and whether the image's parsed SBOM holds it.
+        """
+        joined: dict[str, tuple[tuple[str, str, str, str], bool]] = {}
+        wanted: dict[str, tuple[str, str, str, str]] = {}
         for node in findings:
-            key = packages.get(node["node"].get("purl") or "")
+            key, why = self._package_key(node["node"], sbom.distro)
             if key is None:
+                out.package_joins[why] = out.package_joins.get(why, 0) + 1
                 continue
-            ref = node["entity"]["ref"]
-            out.edges.append(decompose.edge_to_key(f"{ref}:package", "FOUND_IN_PACKAGE__anchore", ref, "computing_core__package", {"ecosystem": key[0], "name": key[1], "version": key[2]}))
+            wanted[node["entity"]["ref"]] = key
+        inventory = sbom.keys
+        on_grid = store.packages_on_grid({key for key in wanted.values() if key not in inventory and key not in out.packages_created})
+        for finding_ref, key in wanted.items():
+            if key in inventory:
+                how = "in its image's parsed SBOM"
+            elif key in on_grid:
+                how = "elsewhere on the grid"
+            elif key in out.packages_created:
+                how = "created from a finding"
+            elif credential.settings.create_packages_from_findings:
+                package_ref = f"{ref}:p{len(out.packages_created)}"
+                out.packages_created[key] = package_ref
+                fields = decompose.package_key(key)
+                # The envelope name is the package name, as computing_core's parser stages it (GRIFT requires the two to agree).
+                out.nodes.append(decompose.typed_node(package_ref, "computing_core__package", key[2], fields, store.default_dimensions("computing_core__package")))
+                how = "created from a finding"
+            else:
+                out.package_joins["not created (create.packages_from_findings is false)"] = out.package_joins.get("not created (create.packages_from_findings is false)", 0) + 1
+                continue
+            out.package_joins[how] = out.package_joins.get(how, 0) + 1
+            out.edges.append(decompose.edge_to_key(f"{finding_ref}:package", "FOUND_IN_PACKAGE__anchore", finding_ref, "computing_core__package", decompose.package_key(key)))
             out.package_links += 1
+            joined[finding_ref] = (key, key in inventory)
+        return joined
+
+    @staticmethod
+    def _package_key(fields: dict[str, Any], distro_fallback: str) -> tuple[tuple[str, str, str, str] | None, str]:
+        """The package key a finding names, or None and why not, by computing_core's identity rule."""
+        purl = fields.get("purl")
+        if not isinstance(purl, str) or purl[:4].lower() != "pkg:":
+            return None, "no purl"
+        ecosystem = purl[4:].lstrip("/").split("/", 1)[0].split("@", 1)[0].lower()
+        if ecosystem not in PACKAGE_PURL_TYPES:
+            return None, "not a package type (a library or other component)"
+        head = purl.split("?", 1)[0].split("#", 1)[0]
+        last = head.rsplit("/", 1)[-1]
+        # The purl's own name and version: the purl is the identity both sides share, where Anchore's package_name
+        # field may be spelled otherwise (computing_core's parser keys an SBOM component by the same purl name).
+        purl_name, _, purl_version = last.partition("@")
+        identity = from_purl(purl, ecosystem, unquote(purl_name), distro_fallback)
+        if identity.problem:
+            return None, "no package identity in its purl"
+        version = unquote(purl_version) if purl_version else (fields.get("package_version") or "")
+        if not identity.name or not version:
+            return None, "no package identity in its purl"
+        return (ecosystem, identity.distro, identity.name, version), ""
+
+    def _link_sbom(self, out: _Scanner, findings: list[dict[str, Any]], sbom: ImageSbom) -> None:
+        """Join each image finding to the CycloneDX document parsed for its image in this run (req-anchore-sbom-11, Q93 D4).
+
+        Only a document this run parsed: an SBOM recorded without parsing is not the component list a finding
+        can be traced to, so it gets no edge.
+        """
+        if sbom.parsed_content is None:
+            return
+        for node in findings:
+            finding_ref = node["entity"]["ref"]
+            out.edges.append(decompose.edge_to_key(f"{finding_ref}:sbom", "FOUND_IN_SBOM__anchore", finding_ref, "computing_core__sbom_document", {"content_digest": sbom.parsed_content}))
+            out.sbom_links += 1
 
     @staticmethod
     def _document(batches: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]], label: str) -> dict[str, Any]:

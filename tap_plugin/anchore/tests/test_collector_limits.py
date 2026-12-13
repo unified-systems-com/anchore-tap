@@ -173,7 +173,17 @@ class TestConfigurationMigrations:
         with pytest.raises(ValueError, match="envelope"):
             move_instance_name_to_envelope({"account": "acct", "instance_name": "prod"})
 
-    def test_the_current_version_is_three(self):
+    def test_the_current_version_is_four(self):
         from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 
-        assert AnchoreCollector.CONFIG_SCHEMA_VERSION == 3 and set(AnchoreCollector.CONFIG_MIGRATIONS) == {2, 3}
+        assert AnchoreCollector.CONFIG_SCHEMA_VERSION == 4 and set(AnchoreCollector.CONFIG_MIGRATIONS) == {2, 3, 4}
+
+    def test_a_version_three_configuration_is_refused_until_it_states_sbom_plaintext_sources(self):
+        """Q97d: the choice is the operator's, with no default, so the 3 -> 4 step refuses rather than guesses."""
+        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
+
+        step = AnchoreCollector.CONFIG_MIGRATIONS[4]
+        with pytest.raises(ValueError, match="sbom.plaintext_sources is now required"):
+            step({"account": "acct", "create": {"kubernetes": True, "ecs": False}})
+        stated = {"account": "acct", "sbom": {"plaintext_sources": False}}
+        assert step(dict(stated)) == stated

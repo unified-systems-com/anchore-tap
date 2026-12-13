@@ -29,6 +29,7 @@ OMITTED = {
     "inventory_max_age_hours": 24,
     "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}},
     "create": {"kubernetes": True, "ecs": False},
+    "sbom": {"plaintext_sources": False},
     "annotation_excluded_keys": [],
 }
 INSTANCE = "anchore-test"
@@ -42,7 +43,7 @@ def split(legacy: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     for k, v in legacy.items():
         if k in ENVELOPE_FIELDS:
             continue
-        if k in ("limits", "create") and isinstance(v, dict):
+        if k in ("limits", "create", "sbom") and isinstance(v, dict):
             settings[k] = {**settings[k], **v}
         else:
             settings[k] = v
