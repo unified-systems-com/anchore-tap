@@ -179,6 +179,25 @@ class TestNoValue:
         assert check.scope_shape(f"sbom-inventory:{DIGEST}") == "sbom-inventory"
         assert check.scope_shape("payroll-cluster:prod") == "<scope>"
 
+    def test_angle_bracketed_text_in_a_stored_reason_is_not_passed_through(self):
+        """anchore-tap#117 review (Codex): only the placeholders reason_shape inserts survive as they are."""
+        assert (
+            check.reason_shape("<customer-secret> was not read; <payroll-db>, <digest>.")
+            == "<word> was not read; <word> <digest>."
+        )
+        assert check.reason_shape("<script>x</script>") == "<word> <path>"
+
+    def test_a_stored_reason_with_angle_brackets_never_reaches_the_report(self, secrets, monkeypatch):
+        from tap_plugin.anchore.models.scan_run import AnchoreScanRun
+
+        run_against(monkeypatch, instance())
+        AnchoreScanRun.objects.update(
+            scopes_not_read=[{"scope": "image:x", "reason": "refused by <customer-secret-77> at <tenant-acme>"}]
+        )
+        text = _check(_operator("grid.read"))
+        assert "customer-secret-77" not in text and "tenant-acme" not in text
+        assert "| image | refused by <word> <n> <word> at <word> | 1 |" in text
+
     def test_an_unknown_namespace_and_qualifier_key_are_placeholders(self):
         purl = check.parse_purl("pkg:maven/com.acme.payroll/ledger-core@1.2?private_repo=x&arch=x")
         assert check.skeleton(purl) == "pkg:maven/<namespace>/<name>@<version>?<key>&arch"

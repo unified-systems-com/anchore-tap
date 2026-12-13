@@ -187,6 +187,8 @@ _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 _PAREN = re.compile(r"\([^()]*\)")
 _PATH = re.compile(r"(?<![\w])/[^\s;,]+")
 _NUMBER = re.compile(r"\b\d+(?:\.\d+)?\b")
+#: The placeholders :func:`reason_shape` inserts, and the only angle-bracketed tokens it lets through.
+_PLACEHOLDERS = frozenset({"<digest>", "<url>", "<quoted>", "<detail>", "<path>", "<n>"})
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_:.-]*")
 
 
@@ -306,7 +308,9 @@ def reason_shape(reason: Any) -> str:
     text = _NUMBER.sub(" <n> ", text)
     out = []
     for token in text.split():
-        if token.startswith("<") and token.rstrip(".,;:").endswith(">"):
+        # Only the placeholders this function inserts pass as they are: a stored reason's own angle-bracketed
+        # text is a value like any other (anchore-tap#117 review, Codex).
+        if token.rstrip(".,;:") in _PLACEHOLDERS:
             out.append(token)
             continue
         core = token.strip(".,;:!?()'\"").lower()
