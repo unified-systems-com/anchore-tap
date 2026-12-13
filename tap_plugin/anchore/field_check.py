@@ -15,11 +15,13 @@ never named):
 - the fix fields Anchore returned and the fix state the neutral edge carries;
 - the Kubernetes objects, image links and found-on edges the chain needs.
 
-Nothing an instance chose is printed unless it is on a fixed list: purl types, distribution namespaces,
-qualifier keys and reason words come from the lists below; anything else becomes a placeholder such as
-``<namespace>`` or ``<word>``. Scanners are numbered. Before printing, the report is checked against
-every identifying value it read (scanner keys, instance names, addresses, accounts, digests, purls,
-selectors) and refused if any appears.
+Nothing an instance chose is printed unless it is on a fixed list, and then in the list's own spelling:
+purl types, distribution namespaces, qualifier keys, reason and scope words, entity types and plugin names
+come from the lists below; anything else becomes a placeholder such as ``<namespace>`` or ``<word>``, and no
+casing or punctuation of the stored text survives. Scanners are numbered. That is the guarantee. As a second
+net, the finished report is checked against the whole identifying values it read (scanner keys, instance
+names, addresses, accounts, image digests, whole purls, fix values, selectors) and refused if any appears; it
+does not take values apart, so it is a backstop for the lists, not a substitute for them.
 
     manage.py anchore_field_check --as <username>
 """
@@ -187,6 +189,10 @@ _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 _PAREN = re.compile(r"\([^()]*\)")
 _PATH = re.compile(r"(?<![\w])/[^\s;,]+")
 _NUMBER = re.compile(r"\b\d+(?:\.\d+)?\b")
+#: Carrier types printed by name; any other type is ``<other type>``.
+_CARRIER_TYPES = frozenset({"computing_core__package", "computing_core__host", "computing_core__library"})
+#: Plugins whose runs-image edges are printed by name; any other is ``<other plugin>``.
+_RUNS_IMAGE_WRITERS = frozenset({"anchore", "aws_core", "computing_core"})
 #: The placeholders :func:`reason_shape` inserts, and the only angle-bracketed tokens it lets through.
 _PLACEHOLDERS = frozenset({"<digest>", "<url>", "<quoted>", "<detail>", "<path>", "<n>"})
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_:.-]*")
@@ -241,7 +247,8 @@ def skeleton(purl: Purl) -> str:
     kind = purl.type if purl.type in PURL_TYPES else "<type>"
     spaces = []
     for index, part in enumerate(purl.namespace):
-        spaces.append(part if index == 0 and part.lower() in DISTROS else "<namespace>")
+        # The list's spelling, never the stored one: casing is the instance's choice (anchore-tap#117 round 2).
+        spaces.append(part.lower() if index == 0 and part.lower() in DISTROS else "<namespace>")
     head = "/".join(["pkg:" + kind, *spaces, "<name>"])
     head += "@<version>" if purl.version else ""
     keys = [key if key in QUALIFIER_KEYS else "<key>" for key, _ in purl.qualifiers]
@@ -310,11 +317,14 @@ def reason_shape(reason: Any) -> str:
     for token in text.split():
         # Only the placeholders this function inserts pass as they are: a stored reason's own angle-bracketed
         # text is a value like any other (anchore-tap#117 review, Codex).
+        # Each token prints as a fixed placeholder, a listed word in its listed (lower-case) spelling, or <word>;
+        # punctuation is dropped, so neither casing nor punctuation can carry a value (anchore-tap#117 round 2).
         if token.rstrip(".,;:") in _PLACEHOLDERS:
-            out.append(token)
+            out.append(token.rstrip(".,;:"))
             continue
         core = token.strip(".,;:!?()'\"").lower()
-        out.append(token if core in REASON_WORDS or not core else "<word>")
+        if core:
+            out.append(core if core in REASON_WORDS else "<word>")
     return " ".join(out)[:400]
 
 
@@ -565,7 +575,8 @@ def gather() -> GridFacts:
         .filter(to_entity_id__in=neutral_ids)
         .values_list("from_entity__entity_type", flat=True)
     )
-    facts.carriers = Counter(carriers)
+    # Entity types print only from a fixed list: a grid can register a plugin whose type names are its own.
+    facts.carriers = Counter(kind if kind in _CARRIER_TYPES else "<other type>" for kind in carriers)
     facts.carriers["no carrier"] = len(neutral_ids) - len(
         set(_live_edges(neutral.CARRIES).filter(to_entity_id__in=neutral_ids).values_list("to_entity_id", flat=True))
     )
@@ -590,7 +601,8 @@ def gather() -> GridFacts:
     carried = set(_live_edges("FOUND_ON_IMAGE__anchore").values_list("to_entity_id", flat=True))
     indexes = set(_live_edges("INDEXES_PLATFORM_IMAGE__anchore").values_list("from_entity_id", flat=True))
     for source_type, target in targets:
-        owner = source_type.split("__", 1)[0] if isinstance(source_type, str) else "<plugin>"
+        owner = source_type.split("__", 1)[0] if isinstance(source_type, str) else ""
+        owner = owner if owner in _RUNS_IMAGE_WRITERS else "<other plugin>"
         if target in carried:
             where = "an image with Anchore findings"
         elif target in indexes:
