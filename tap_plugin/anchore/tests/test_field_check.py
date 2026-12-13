@@ -198,6 +198,25 @@ class TestNoValue:
         assert "customer-secret-77" not in text and "tenant-acme" not in text
         assert "| image | refused by <word> <n> <word> at <word> | 1 |" in text
 
+    def test_a_run_whose_not_read_scopes_are_bare_labels_still_reports(self, secrets, monkeypatch):
+        """ANCHORE-6 (George's field run, 2026-12-13): a scope such as "inventory" or "create:kubernetes" is a fixed
+        label the report prints by design, and must not trip the leak check; an id inside a scope still does."""
+        from tap_plugin.anchore.models.scan_run import AnchoreScanRun
+
+        run_against(monkeypatch, instance())
+        AnchoreScanRun.objects.update(
+            scopes_not_read=[
+                {"scope": "inventory", "reason": "read, but its write was refused"},
+                {"scope": "create:kubernetes", "reason": "no Kubernetes object was written"},
+                {"scope": f"sbom-inventory:{DIGEST}", "reason": "the instance is read over plain http"},
+            ]
+        )
+        text = _check(_operator("grid.read"))
+        assert "| inventory | read but its write was refused | 1 |" in text
+        assert "| create:kubernetes | no kubernetes object was written | 1 |" in text
+        assert "| sbom-inventory | the instance is read over plain http | 1 |" in text
+        assert DIGEST not in text
+
     def test_neither_casing_nor_punctuation_of_stored_text_survives(self):
         """anchore-tap#117 round 2 (Codex): a listed word prints in the list's spelling, never the stored one."""
         assert check.reason_shape("ThE ImAgE;;; was NOT read!!") == "the image was not read"

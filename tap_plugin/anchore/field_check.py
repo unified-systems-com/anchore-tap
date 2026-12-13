@@ -474,7 +474,12 @@ def gather() -> GridFacts:
             }
             for entry in latest.scopes_not_read or []:
                 if isinstance(entry, dict):
-                    _remember(seen, entry.get("scope"))
+                    # A scope is fixed labels plus, sometimes, an id (a digest). The labels are printed on purpose from
+                    # SCOPE_WORDS, so only the parts that are not labels are values to guard (ANCHORE-6: the whole scope
+                    # string made a bare label such as "inventory" read as a leaked value).
+                    scope = entry.get("scope")
+                    if isinstance(scope, str):
+                        _remember(seen, [part for part in scope.split(":") if part not in SCOPE_WORDS])
                     one.not_read[(scope_shape(entry.get("scope")), reason_shape(entry.get("reason")))] += 1
         findings = AnchoreFinding.objects.filter(scanner_key=key, state="current")
         rows = list(
