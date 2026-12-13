@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* INDEXES_PLATFORM_IMAGE__anchore is removed; a grid holding it is reloaded, not migrated. Requires computing_core >= 0.16.1.
+
+### Features
+
+* write the image-index link as computing_core's INDEXES_PLATFORM_IMAGE ([2a57a82](https://github.com/unified-systems-com/anchore-tap/commit/2a57a823a4bc564e4a7aa028eec3eae9aab053f8))
+
 ## [0.4.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.5...v0.4.0) (2026-12-13)
 
 
