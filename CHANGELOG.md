@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.5...v0.4.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* every run configuration must state sbom.plaintext_sources (true or false) before it runs again; requires computing_core >= 0.16.0.
+
+### Features
+
+* join findings to packages by the full key, parse plain-http SBOMs where allowed, and link findings to their SBOM ([e9448d6](https://github.com/unified-systems-com/anchore-tap/commit/e9448d656d23fe07650a8a1f32dc61dc86733ee4))
+
+
+### Documentation
+
+* the field steps for the distro key and plain-http SBOMs, in order ([264096c](https://github.com/unified-systems-com/anchore-tap/commit/264096ca4e84964c95ecf90091353c7993055312))
+
 ## [0.3.5](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.4...v0.3.5) (2026-12-13)
 
 
