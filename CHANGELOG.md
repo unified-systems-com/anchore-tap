@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.5](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.4...v0.3.5) (2026-12-13)
+
+
+### Features
+
+* neutral findings are found on their image host ([43033f1](https://github.com/unified-systems-com/anchore-tap/commit/43033f147f63d5f779e8f4d696dd5184c0be28a0))
+* neutral findings are found on their image host ([1b9a543](https://github.com/unified-systems-com/anchore-tap/commit/1b9a543c21679fc4916ec1ebdb3119f2c53876a4))
+
 ## [0.3.4](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.3...v0.3.4) (2026-12-08)
 
 
