@@ -31,6 +31,13 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 header question (A10), what image metadata holds (A7) and the run-configuration move with one real collection
 (A6). It is written so it can be handed to an agent on that host, which runs it and sends back the lines it names.
 
+## Upgrading to the core image-index edge
+
+The link from an image index (the digest a runtime reports) to the platform image Anchore analyzed is now computing_core's
+`INDEXES_PLATFORM_IMAGE__computing_core` (computing_core 0.16.1), so every reader can follow it; the plugin's own
+`INDEXES_PLATFORM_IMAGE__anchore` is removed. Install this release and computing_core 0.16.1 or later, then reload the
+grid: rows of the removed edge type are not migrated.
+
 ## Upgrading to the distro package key and plain-http SBOMs
 
 This release needs computing_core 0.16.0, whose package key carries the distribution, and it adds the required run
