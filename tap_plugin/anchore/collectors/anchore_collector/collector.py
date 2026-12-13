@@ -1430,7 +1430,7 @@ class AnchoreCollector(CollectorBase):
             out.vulnerabilities.add(vuln_id)
 
     def _neutral(self, out: _Scanner, findings: list[dict[str, Any]], digest: str, packages: dict[str, tuple[str, str, str]], shared: _Shared) -> None:
-        """Write the neutral finding beside each Anchore finding, with the edges that shape needs (req-anchore-neutral-1, -2).
+        """Write the neutral finding beside each Anchore finding, with the edges that shape needs (req-anchore-neutral-1, -2, -8).
 
         The component that carries it is the package the finding's purl names, where the image's
         parsed inventory holds it, and otherwise the image itself. A finding has one carrier: the
@@ -1459,6 +1459,11 @@ class AnchoreCollector(CollectorBase):
                 carrier = None
             if carrier is not None and not carried.get(neutral.source_key(fields)):
                 out.edges.append(decompose.edge_ends(f"{ref}:carries", neutral.CARRIES, carrier, {"ref": ref}))
+            if image:
+                # Found on the image, whatever carries it (req-anchore-neutral-8; owner ruling Q7a): the VDR keeps only
+                # the hosts a finding was found on, so a finding on this image is never credited to another one.
+                found_on = {"entity_type": "computing_core__host", "key": decompose.host_key(digest)}
+                out.edges.append(decompose.edge_ends(f"{ref}:found-on", neutral.FOUND_ON, {"ref": ref}, found_on))
             vuln_id = fields["vulnerability_id"]
             if vuln_id in out.vulnerabilities or vuln_id in shared.vulnerabilities:
                 target = {"entity_type": neutral.VULNERABILITY_TYPE, "key": {"vuln_id": vuln_id}}

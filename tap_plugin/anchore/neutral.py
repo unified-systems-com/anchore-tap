@@ -21,6 +21,9 @@ FINDING_TYPE = "compliance_core__compliance_finding"
 VULNERABILITY_TYPE = "compliance_core__compliance_vulnerability"
 CARRIES = "CARRIES_COMPLIANCE_FINDING__compliance_core"
 CONCERNS = "CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core"
+#: Where the finding was found (owner ruling Q7a, 2026-12-10): compliance_core's plain reference from the finding to the
+#: node it was found on, here the image's host. It carries no properties.
+FOUND_ON = "FOUND_ON_COMPLIANCE_TARGET__compliance_core"
 DETAILS = "DETAILS_COMPLIANCE_FINDING__anchore"
 
 MAX_VULN_ID = 128
