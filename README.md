@@ -31,6 +31,25 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 header question (A10), what image metadata holds (A7) and the run-configuration move with one real collection
 (A6). It is written so it can be handed to an agent on that host, which runs it and sends back the lines it names.
 
+## Upgrading to the distro package key and plain-http SBOMs
+
+This release needs computing_core 0.16.0, whose package key carries the distribution, and it adds the required run
+setting `sbom.plaintext_sources`. For an instance read over plain `http` whose SBOMs should be parsed, do these steps,
+in this order:
+
+1. Upgrade: install this release of anchore-tap and computing_core 0.16.0 or later.
+2. Reload the grid. Packages and source packages written before computing_core 0.16.0 have no distribution and are
+   refused on their next write, so the grid is reloaded rather than migrated.
+3. In the Anchore run configuration, set `sbom.plaintext_sources: true` and save it. A configuration saved before this
+   release is refused until it states this setting; one read over TLS can state `false`, which changes nothing there.
+4. On the server, set `TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow` in the environment of the TAP processes and
+   restart them, since the environment is read at startup. Unset, it is `refuse`, and the run warns
+   `SBOMS_PLAINTEXT_REFUSED`.
+
+With both set, the next run parses the SBOMs, records each one's transport as `plaintext`, warns
+`SBOMS_PARSED_OVER_PLAINTEXT`, and joins findings to the packages they list; `PACKAGE_JOINS` in the run report says how
+each finding met its package.
+
 ## Upgrading to tap 0.7
 
 The floor is tap 0.7.1 (the fleet pass, tap#1760). The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.13.1 and compliance_core 0.9.3. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
