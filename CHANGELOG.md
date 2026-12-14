@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* add anchore_field_check, a values-free report of what a pull left on the grid ([#117](https://github.com/unified-systems-com/anchore-tap/issues/117)) ([2c8edf1](https://github.com/unified-systems-com/anchore-tap/commit/2c8edf1fe4af35ef5fd89163e4b3825bb9e6c533))
+* warn about every SBOM recorded and not parsed, and about an ineffective plain-http setting before reading ([#124](https://github.com/unified-systems-com/anchore-tap/issues/124)) ([89ec6f4](https://github.com/unified-systems-com/anchore-tap/commit/89ec6f4e5d4f4b72d4193b1bc3b258ee7c14a849))
+
 ## [0.5.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.4.0...v0.5.0) (2026-12-13)
 
 
