@@ -55,4 +55,4 @@ pages = "grift/pages.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in - depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "e8d400143905bb1348a1caba7d9bfc3f1efeb60ce310cc7de0a4d1ef29df3391"
+sha256 = "4ed7e45bf8102422fd4437db7d08c17ab677af353edcae6756531bed421374d2"
