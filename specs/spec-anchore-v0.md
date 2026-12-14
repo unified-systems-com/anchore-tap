@@ -1292,7 +1292,7 @@ The declarations need tap 0.4.6. The minimum tap is 0.4.9 from the spine-copies 
 ----
 RID: `req-anchore-field-check`
 
-Status: `In Development`
+Status: `Implemented`
 
 A field report against v0.3.4 (ANCHORE-1 to -5, 2026-12-13) found where the Anchore data stops short of finding → package → owner → reachability. Telling the possible causes apart needs counts and shapes from the operator's own grid, and the operator's rule is that no value from the instance leaves it. The maintainer asked for a command the operator runs in the field, as tenable-tap's instance-metadata check does (2026-12-13).
 
@@ -1302,10 +1302,10 @@ A field report against v0.3.4 (ANCHORE-1 to -5, 2026-12-13) found where the Anch
 
 | ACID | Title | Status | Description | Notes |
 | --- | --- | :---: | --- | --- |
-| req-anchore-field-check-1 | Reads As A Named User | In Development | The command requires `--as`; an unknown user is refused, and a user without `grid.read` is refused before anything is read. | `tests/test_field_check.py::TestAuthority`. |
-| req-anchore-field-check-2 | No Value Printed | In Development | Nothing an instance chose is printed unless it is on a fixed list (purl types, distribution namespaces, qualifier keys, reason words, scope words, carrier entity types, runs-image writer plugins), and then in the list's own spelling: no casing or punctuation of stored text survives; everything else is a placeholder. Scanners are numbered. That is the guarantee. As a backstop, the finished report is checked against the whole identifying values it read (scanner keys, instance names, addresses, accounts, image digests, whole purls, fix values, selectors) and refused, printing nothing, if any appears; the backstop does not take values apart. | `::TestNoValue`. |
-| req-anchore-field-check-3 | The Package Join Is Diagnosed | In Development | Each current image finding with a purl is counted by its closest match among the packages its image host installs (exact, qualifier order, without qualifiers, same key with another namespace, another type, another version, no match, no inventory, no image host link), with how many of each have the finding-to-package edge. | `::TestReport`. |
-| req-anchore-field-check-4 | Reads Only | In Development | The command writes nothing: the grid's row counts are the same before and after it. | `::TestReport`. |
+| req-anchore-field-check-1 | Reads As A Named User | Implemented | The command requires `--as`; an unknown user is refused, and a user without `grid.read` is refused before anything is read. | `tests/test_field_check.py::TestAuthority`. |
+| req-anchore-field-check-2 | No Value Printed | Implemented | Nothing an instance chose is printed unless it is on a fixed list (purl types, distribution namespaces, qualifier keys, reason words, scope words (fixed labels, every shipped source id and every SBOM format; ANCHORE-6), carrier entity types, runs-image writer plugins), and then in the list's own spelling: no casing or punctuation of stored text survives; everything else is a placeholder. Scanners are numbered. That is the guarantee. As a backstop, the finished report is checked against the whole identifying values it read (scanner keys, instance names, addresses, accounts, image digests, whole purls, fix values, selectors) and refused, printing nothing, if any appears; the backstop does not take values apart. | `::TestNoValue`. |
+| req-anchore-field-check-3 | The Package Join Is Diagnosed | Implemented | Each current image finding with a purl is counted by its closest match among the packages its image host installs (exact, qualifier order, without qualifiers, same key with another namespace, another type, another version, no match, no inventory, no image host link), with how many of each have the finding-to-package edge. | `::TestReport`. |
+| req-anchore-field-check-4 | Reads Only | Implemented | The command writes nothing: the grid's row counts are the same before and after it. | `::TestReport`. |
 
 ### v0 Non-Goals
 ----

@@ -31,6 +31,11 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 header question (A10), what image metadata holds (A7) and the run-configuration move with one real collection
 (A6). It is written so it can be handed to an agent on that host, which runs it and sends back the lines it names.
 
+After a run, `manage.py anchore_field_check --as <username>` (a user holding `grid.read`) prints a Markdown report of
+what the pull left on the grid: counts and fixed-vocabulary shapes only, with every name, digest, version, address and
+selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
+and names only the kind of value it caught.
+
 ## Upgrading to the core image-index edge
 
 The link from an image index (the digest a runtime reports) to the platform image Anchore analyzed is now computing_core's
