@@ -244,6 +244,23 @@ class TestEverySbomNotParsedIsWarned:
         assert edges("FOUND_IN_SBOM__anchore") == []
 
     @pytest.mark.spec("req-anchore-sbom-12")
+    def test_a_document_refused_for_size_is_parsed_by_a_later_run_under_a_larger_cap(self, secrets, monkeypatch):
+        """Q120a raised the cap to 32 MiB: a document an earlier run recorded unparsed is parsed by the next run,
+        with no reload (README, upgrading to the 32 MiB SBOM size cap)."""
+        import tap_plugin.computing_core.sbom.parser as parser
+
+        real_cap = parser.MAX_BYTES
+        monkeypatch.setattr(parser, "MAX_BYTES", 64)
+        run_against(monkeypatch, instance())
+        assert edges("FOUND_IN_SBOM__anchore") == []
+        # The first run left its unparsed row on the grid, so the second run meets it rather than a clean grid.
+        assert SbomDocument.objects.filter(content_digest=CONTENT).exists()
+        monkeypatch.setattr(parser, "MAX_BYTES", real_cap)
+        ctx = run_against(monkeypatch, instance())
+        assert not_parsed(ctx) == {}
+        assert edges("FOUND_IN_SBOM__anchore") != []
+
+    @pytest.mark.spec("req-anchore-sbom-12")
     def test_spdx_and_native_documents_are_warned_as_recorded_only(self, secrets, monkeypatch):
         ctx = run_against(monkeypatch, instance())
         (warning,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "SBOMS_NOT_PARSED"]

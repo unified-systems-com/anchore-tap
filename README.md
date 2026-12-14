@@ -36,6 +36,14 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to the 32 MiB SBOM size cap
+
+This release needs computing_core 0.16.2, whose CycloneDX parser accepts documents up to 32 MiB (8 MiB before). Large
+syft documents (11 to 15 MB in the field) were refused at 8 MiB and counted under `SBOMS_NOT_PARSED` as over the size
+cap. Install this release, which pulls computing_core 0.16.2 or later. Nothing is reloaded: the next run that fetches
+those documents again parses them. Check that `limits.max_response_mib` is at least the size of your largest SBOM, since
+a body over that limit is never read.
+
 ## Upgrading to the core image-index edge
 
 The link from an image index (the digest a runtime reports) to the platform image Anchore analyzed is now computing_core's
