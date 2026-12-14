@@ -1288,6 +1288,25 @@ The declarations need tap 0.4.6. The minimum tap is 0.4.9 from the spine-copies 
 | req-anchore-event-time-3 | Scanner Has None | Implemented | A scanner row has no event time and no `tap.time` value. | `::TestOnACollectedGrid`. |
 | req-anchore-event-time-4 | No Edge Declares One | Implemented | No edge definition in the plugin carries an `event_time` entry. | `::TestDeclarations`. |
 
+### Field Check
+----
+RID: `req-anchore-field-check`
+
+Status: `Implemented`
+
+A field report against v0.3.4 (ANCHORE-1 to -5, 2026-12-13) found where the Anchore data stops short of finding → package → owner → reachability. Telling the possible causes apart needs counts and shapes from the operator's own grid, and the operator's rule is that no value from the instance leaves it. The maintainer asked for a command the operator runs in the field, as tenable-tap's instance-metadata check does (2026-12-13).
+
+`manage.py anchore_field_check --as <username>` reads, as that user, what the collector wrote and the edges around it, and prints Markdown fit to paste into an issue: per scanner, numbered and never named, the scheme the instance is read over, the run settings that decide what is written (booleans, and selectors as a count), the latest run's not-read entries grouped by scope words and reason shape, how each current image finding's purl compares with the packages its image installs and whether its package edge was written, the purl shapes on both sides, and the fix fields as returned; then, grid-wide, the SBOM documents by format and holder, the carriers and fix states of Anchore's neutral findings, the runs-image edges by writer and landing place, and the edge and node counts the chain needs.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-anchore-field-check-1 | Reads As A Named User | Implemented | The command requires `--as`; an unknown user is refused, and a user without `grid.read` is refused before anything is read. | `tests/test_field_check.py::TestAuthority`. |
+| req-anchore-field-check-2 | No Value Printed | Implemented | Nothing an instance chose is printed unless it is on a fixed list (purl types, distribution namespaces, qualifier keys, reason words, scope words (fixed labels, every shipped source id and every SBOM format; ANCHORE-6), carrier entity types, runs-image writer plugins), and then in the list's own spelling: no casing or punctuation of stored text survives; everything else is a placeholder. Scanners are numbered. That is the guarantee. As a backstop, the finished report is checked against the whole identifying values it read (scanner keys, instance names, addresses, accounts, image digests, whole purls, fix values, selectors) and refused, printing nothing, if any appears; the backstop does not take values apart. | `::TestNoValue`. |
+| req-anchore-field-check-3 | The Package Join Is Diagnosed | Implemented | Each current image finding with a purl is counted by its closest match among the packages its image host installs (exact, qualifier order, without qualifiers, same key with another namespace, another type, another version, no match, no inventory, no image host link), with how many of each have the finding-to-package edge. | `::TestReport`. |
+| req-anchore-field-check-4 | Reads Only | Implemented | The command writes nothing: the grid's row counts are the same before and after it. | `::TestReport`. |
+
 ### v0 Non-Goals
 ----
 RID: `req-anchore-nongoals`
