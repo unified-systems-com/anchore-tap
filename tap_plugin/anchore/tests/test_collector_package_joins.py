@@ -253,6 +253,8 @@ class TestEverySbomNotParsedIsWarned:
         monkeypatch.setattr(parser, "MAX_BYTES", 64)
         run_against(monkeypatch, instance())
         assert edges("FOUND_IN_SBOM__anchore") == []
+        # The first run left its unparsed row on the grid, so the second run meets it rather than a clean grid.
+        assert SbomDocument.objects.filter(content_digest=CONTENT).exists()
         monkeypatch.setattr(parser, "MAX_BYTES", real_cap)
         ctx = run_against(monkeypatch, instance())
         assert not_parsed(ctx) == {}
