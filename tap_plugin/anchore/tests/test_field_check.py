@@ -127,9 +127,11 @@ class TestReport:
     def test_the_join_is_diagnosed_finding_by_finding(self, secrets, monkeypatch):
         run_against(monkeypatch, instance())
         text = _check(_operator("grid.read"))
-        assert "| same without qualifiers | 1 | 0 |" in text
+        # Since 0.4.0 a finding joins its package by the full key, or creates it (create.packages_from_findings), so
+        # every finding is linked whatever its purl's match against the image's inventory.
+        assert "| same without qualifiers | 1 | 1 |" in text
         assert "| exact | 1 | 1 |" in text
-        assert "| no match | 1 | 0 |" in text
+        assert "| no match | 1 | 1 |" in text
         assert "pkg:deb/debian/<name>@<version>?arch&distro | 1 |" in text
         assert "pkg:deb/debian/<name>@<version>?arch&upstream&distro | 1 |" in text
         assert "pkg:pypi/<name>@<version> | 1 |" in text
@@ -142,7 +144,7 @@ class TestReport:
         assert '| "None" (no fix in Anchore\'s feed) | 1 |' in text
         assert "| a fix version | 1 |" in text and "| not returned (null) | 1 |" in text
         assert "parsed by an Anchore scanner" in text
-        assert "| FOUND_IN_PACKAGE__anchore | 1 |" in text
+        assert "| FOUND_IN_PACKAGE__anchore | 3 |" in text
 
     def test_it_writes_nothing(self, secrets, monkeypatch):
         run_against(monkeypatch, instance())
@@ -218,6 +220,44 @@ class TestNoValue:
         assert "| inventory | read but its write was refused | 1 |" in text
         assert "| create:kubernetes | no kubernetes object was written | 1 |" in text
         assert "| sbom-inventory | the instance is read over plain http | 1 |" in text
+        assert DIGEST not in text
+
+    def test_every_fixed_label_the_collector_writes_is_a_scope_word(self):
+        """ANCHORE-6 (George's 0.5.0 field run, 2026-12-14): a fixed label missing from SCOPE_WORDS is guarded as a read
+        value, and trips the leak check wherever the same word is printed elsewhere. Every fixed part of a not-read
+        scope the collector can write (its literal labels, the source ids of probe:/source: and the SBOM formats of
+        sbom:) is a scope word; only digests, tags and other ids are not."""
+        import pathlib
+        import re
+
+        from tap_plugin.anchore.collectors.anchore_collector import decompose
+        from tap_plugin.anchore.collectors.anchore_collector.manifest import shipped_manifest
+
+        fixed = {source.id for source in shipped_manifest()} | set(decompose.SBOM_FORMATS.values())
+        collector = pathlib.Path(decompose.__file__).parent
+        for path in collector.glob("*.py"):
+            for literal in re.findall(r'"scope": f?"([^"]+)"', path.read_text()):
+                fixed |= {part for part in literal.split(":") if part and "{" not in part}
+        assert sorted(fixed - check.SCOPE_WORDS) == []
+
+    def test_a_run_not_reading_every_probed_source_still_reports(self, secrets, monkeypatch):
+        """ANCHORE-6 on 0.5.0: probe:<source id> and source:<source id> print their id as a label and never refuse."""
+        from tap_plugin.anchore.collectors.anchore_collector.manifest import shipped_manifest
+        from tap_plugin.anchore.models.scan_run import AnchoreScanRun
+
+        run_against(monkeypatch, instance())
+        ids = [source.id for source in shipped_manifest()]
+        AnchoreScanRun.objects.update(
+            scopes_not_read=[
+                {"scope": f"{kind}:{i}", "reason": "not offered by the instance"}
+                for kind in ("probe", "source")
+                for i in ids
+            ]
+            + [{"scope": f"sbom:cyclonedx:{DIGEST}", "reason": "not read"}]
+        )
+        text = _check(_operator("grid.read"))
+        assert f"| probe:{ids[0]} | not offered by the instance | 1 |" in text
+        assert "| sbom:cyclonedx | not read | 1 |" in text
         assert DIGEST not in text
 
     def test_neither_casing_nor_punctuation_of_stored_text_survives(self):

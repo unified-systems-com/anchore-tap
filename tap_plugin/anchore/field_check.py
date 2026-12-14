@@ -35,6 +35,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from tap_plugin.anchore.collectors.anchore_collector.decompose import SBOM_FORMATS
+from tap_plugin.anchore.collectors.anchore_collector.manifest import shipped_manifest
+
 #: Purl types printed as they are (the purl specification's registered types).
 PURL_TYPES = frozenset(
     {
@@ -143,7 +146,7 @@ _REASON_WORDS = """
     """
 REASON_WORDS = frozenset(_REASON_WORDS.split())
 #: Scope words printed as they are; the scope's other parts (digests, ids) are dropped.
-SCOPE_WORDS = frozenset(
+_LABELS = frozenset(
     {
         "ancestors",
         "annotations",
@@ -180,6 +183,8 @@ SCOPE_WORDS = frozenset(
         "cyclonedx",
     }
 )
+#: Every shipped source id (probe:<id>, source:<id>) and SBOM format (sbom:<format>) is a fixed label too (ANCHORE-6).
+SCOPE_WORDS = _LABELS | {source.id for source in shipped_manifest()} | set(SBOM_FORMATS.values())
 #: Fix fields Anchore writes as text where a finding has no fix.
 _NO_FIX = "None"
 
