@@ -590,7 +590,7 @@ Reads `/sboms/native-json`, `/sboms/spdx-json` and `/sboms/cyclonedx-json` per i
 **What is parsed, and what is only recorded.**
 
 - Over plain `http` the third condition (verified TLS) does not hold. Since computing_core v0.16.0 the caller states its transport and the installation decides (req-computing-core-sbom-source-auth-8, -9; George Q97, 2026-12-13). The CycloneDX document is parsed only where the run configuration asks (`sbom.plaintext_sources` true) and the installation allows it (`TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow`); it is then stated to computing_core as `plaintext`, its row records that transport, and the run warns. Otherwise it is recorded as before, with the unsigned note, and not parsed, and the reason under `sbom-inventory:<digest>` names which of the two refused (req-anchore-sbom-10).
-- A document the parser refuses (over its 8 MiB cap, not CycloneDX 1.4 to 1.7, no usable component) is recorded the same way, with the parser's reason.
+- A document the parser refuses (over its 32 MiB cap, which was 8 MiB before computing_core 0.16.2, not CycloneDX 1.4 to 1.7, no usable component) is recorded the same way, with the parser's reason.
 - A document the grid already holds as refused is not read at all.
 - A document another collector wrote, verified by a signer or recorded as not observable, is never rewritten and nothing is staged from it. It is parsed only to learn which packages it lists, so findings can be joined to the packages that collector put on the grid.
 - A document this scanner recorded under an earlier release, with the unsigned note naming its own instance and account, is parsed now and its row is updated. A row whose note or source names any other instance, account or collector is another collector's.
