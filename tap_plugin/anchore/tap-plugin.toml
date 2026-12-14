@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.3.4" # x-release-please-version
+plugin_version = "0.5.0" # x-release-please-version
 requires_tap = ">=0.7.1"  # the fleet floor (tap#1760) with the boot-record identity block (tap#1759) and the instance-identity checks (tap#1862); 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
 slug = "anchore"
 name = "TAP Anchore"
@@ -11,9 +11,9 @@ description = "Anchore Enterprise vulnerability findings, SBOMs, VEX statements 
 # names a computing_core type makes it observed. Linking to compliance_core's vulnerability by
 # edge (req-anchore-findings) is a vocabulary reference to review when those edges are added.
 depends_on = [
-  { slug = "computing_core", min_version = "0.13.1", note = "image host (host type oci-digest), package and sbom_document the Anchore nodes link to; the SBOM parser" },
-  { slug = "compliance_core", min_version = "0.9.3", note = "ABOUT_VULNERABILITY__anchore targets compliance_core__compliance_vulnerability; the collector also writes compliance_core's neutral finding beside each of its own, with the CARRIES_COMPLIANCE_FINDING and CONCERNS_COMPLIANCE_VULNERABILITY edges, and creates a vulnerability record the grid does not hold (req-anchore-neutral)" },
-  { slug = "aws_core", optional = true, min_version = "0.10.5", note = "req-anchore-shared: an ECS container Anchore reports is joined by RUNS_IMAGE to the aws_core__aws_ecs_container with the same container_arn. The type is taken from the registry by name, never imported; no aws_core node or field is written. Absent, the join is recorded as not read." },
+  { slug = "computing_core", min_version = "0.16.1", note = "image host (host type oci-digest), package and sbom_document the Anchore nodes link to; the SBOM parser. 0.16.1 declares INDEXES_PLATFORM_IMAGE__computing_core (req-computing-core-image-index), which this plugin writes from parent_digest. 0.16.0: the package key carries distro (req-computing-core-package-9), the shared package_identity rule, and the stated SBOM transport with the installation's plaintext switch (req-computing-core-sbom-source-auth-8, -9)" },
+  { slug = "compliance_core", min_version = "0.9.4", note = "ABOUT_VULNERABILITY__anchore targets compliance_core__compliance_vulnerability; the collector also writes compliance_core's neutral finding beside each of its own, with the CARRIES_COMPLIANCE_FINDING and CONCERNS_COMPLIANCE_VULNERABILITY edges and, on an image, FOUND_ON_COMPLIANCE_TARGET (declared from v0.9.4, req-anchore-neutral-8), and creates a vulnerability record the grid does not hold (req-anchore-neutral)" },
+  { slug = "aws_core", optional = true, min_version = "0.11.0", note = "req-anchore-shared: an ECS container Anchore reports is joined by RUNS_IMAGE to the aws_core__aws_ecs_container with the same container_arn. The type is taken from the registry by name, never imported; no aws_core node or field is written. Absent, the join is recorded as not read." },
 ]
 
 # The author's DECLARED crypto posture (req-tap-plugin-manifest-v0-fips; spec-fips.md declare-vs-decide).
@@ -39,7 +39,6 @@ FOUND_IN_SBOM__anchore = "edges/FOUND_IN_SBOM__anchore.edge.json"
 ABOUT_VULNERABILITY__anchore = "edges/ABOUT_VULNERABILITY__anchore.edge.json"
 OBSERVES_IMAGE__anchore = "edges/OBSERVES_IMAGE__anchore.edge.json"
 BUILT_ON_IMAGE__anchore = "edges/BUILT_ON_IMAGE__anchore.edge.json"
-INDEXES_PLATFORM_IMAGE__anchore = "edges/INDEXES_PLATFORM_IMAGE__anchore.edge.json"
 RECORDS_IMAGE__anchore = "edges/RECORDS_IMAGE__anchore.edge.json"
 EVALUATES_IMAGE__anchore = "edges/EVALUATES_IMAGE__anchore.edge.json"
 ANNOTATES_IMAGE__anchore = "edges/ANNOTATES_IMAGE__anchore.edge.json"
@@ -56,4 +55,4 @@ pages = "grift/pages.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in - depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "d98fbc4f747f6ef78993846bbb3eaf6071f82d1e3592b566f989660ac4d2cb90"
+sha256 = "e8d400143905bb1348a1caba7d9bfc3f1efeb60ce310cc7de0a4d1ef29df3391"

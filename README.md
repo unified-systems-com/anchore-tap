@@ -31,6 +31,32 @@ requirement reaches `Implemented` before a recorded response replaces its assump
 header question (A10), what image metadata holds (A7) and the run-configuration move with one real collection
 (A6). It is written so it can be handed to an agent on that host, which runs it and sends back the lines it names.
 
+## Upgrading to the core image-index edge
+
+The link from an image index (the digest a runtime reports) to the platform image Anchore analyzed is now computing_core's
+`INDEXES_PLATFORM_IMAGE__computing_core` (computing_core 0.16.1), so every reader can follow it; the plugin's own
+`INDEXES_PLATFORM_IMAGE__anchore` is removed. Install this release and computing_core 0.16.1 or later, then reload the
+grid: rows of the removed edge type are not migrated.
+
+## Upgrading to the distro package key and plain-http SBOMs
+
+This release needs computing_core 0.16.0, whose package key carries the distribution, and it adds the required run
+setting `sbom.plaintext_sources`. For an instance read over plain `http` whose SBOMs should be parsed, do these steps,
+in this order:
+
+1. Upgrade: install this release of anchore-tap and computing_core 0.16.0 or later.
+2. Reload the grid. Packages and source packages written before computing_core 0.16.0 have no distribution and are
+   refused on their next write, so the grid is reloaded rather than migrated.
+3. In the Anchore run configuration, set `sbom.plaintext_sources: true` and save it. A configuration saved before this
+   release is refused until it states this setting; one read over TLS can state `false`, which changes nothing there.
+4. On the server, set `TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow` in the environment of the TAP processes and
+   restart them, since the environment is read at startup. Unset, it is `refuse`, and the run warns
+   `SBOMS_PLAINTEXT_REFUSED`.
+
+With both set, the next run parses the SBOMs, records each one's transport as `plaintext`, warns
+`SBOMS_PARSED_OVER_PLAINTEXT`, and joins findings to the packages they list; `PACKAGE_JOINS` in the run report says how
+each finding met its package.
+
 ## Upgrading to tap 0.7
 
 The floor is tap 0.7.1 (the fleet pass, tap#1760). The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.13.1 and compliance_core 0.9.3. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
@@ -130,6 +156,8 @@ Settings without it are refused. Every other setting is required too, except the
 | `limits.run_time` | How long a run may keep starting new image reads: `{"kind": "unlimited"}` states no limit, as before, and `{"kind": "minutes", "minutes": N}` sets one, 1 to 10080. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
 | `create.ecs` | True creates the `aws_core` ECS container, task, service and cluster nodes the grid lacks for the selected containers; false before. Read the spec's "Concerns to recognise in the field" first. |
 | `create.kubernetes` | Writes the Kubernetes cluster, namespace, node, pod and container objects behind the running containers in scope, into `computing_core`'s Kubernetes types; true before. |
+| `create.packages_from_findings` | Optional, default true (the owner's ruling): where a finding's package is neither in its image's parsed SBOM nor on the grid, create it from the finding with its key fields only and join the finding to it. False joins only to packages that exist. |
+| `sbom.plaintext_sources` | Required. True parses a CycloneDX SBOM fetched over plain `http` where the installation also allows it (`TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow` on the server); false records such a document without parsing it. Over TLS it changes nothing. New in run configuration version 4: a version 3 configuration is refused until it states this. |
 | `annotation_excluded_keys` | Annotation keys never stored, beside the ones `computing_core` refuses; an empty list excludes nothing more. |
 
 Where `aws_core` is installed, each selected ECS container is joined to the `aws_core` container with the same ARN by `RUNS_IMAGE` to its image; nothing on that container is written, and one the grid does not have is counted on the scan run.

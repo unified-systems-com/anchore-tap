@@ -19,8 +19,19 @@ from tap_grid.models import Edge
 from tap_grid.services import create_node
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
-from tap_plugin.anchore.tests.test_collector_run import DIGEST, KEY, OTHER, Instance, findings, no_sockets, run_against, secrets, vuln  # noqa: F401 — fixtures
+from tap_plugin.anchore.tests.test_collector_run import DIGEST, KEY, OTHER, Instance, findings, no_sockets, secrets, vuln  # noqa: F401 — fixtures
+from tap_plugin.anchore.tests.test_collector_run import run_against as _run_against
 from tap_plugin.anchore.tests import runconfig
+
+
+def run_against(monkeypatch, server, config=None):
+    """These tests are about the inventory an SBOM gives an image, so a finding whose package the SBOM does not
+    hold creates none here (create.packages_from_findings off); test_collector_package_joins covers creation."""
+    import dataclasses
+
+    config = config if config is not None else runconfig.config()
+    settings = {**config.settings, "create": {**config.settings["create"], "packages_from_findings": False}}
+    return _run_against(monkeypatch, server, dataclasses.replace(config, settings=settings))
 
 LIBX = "pkg:deb/debian/libx@1.0"
 CDX = {
@@ -117,11 +128,12 @@ class TestAnotherCollectorsDocument:
         # The signed parse is whose inventory it is; this plugin staged none, and joins only to what exists.
         assert Package.objects.count() == 0 and edge_count("FOUND_IN_PACKAGE__anchore") == 0
 
-    def test_a_finding_joins_a_signed_documents_package_only_under_the_same_purl(self, secrets, monkeypatch):
-        """The key is ecosystem, name and version; a package there under another purl is not the finding's."""
+    def test_a_finding_joins_a_signed_documents_package_only_under_the_same_key(self, secrets, monkeypatch):
+        """The key is ecosystem, distro, name and version (computing_core 0.16.0): Ubuntu's liby is not the Debian
+        finding's package, however alike the names."""
         assert create_node("computing_core__sbom_document", {**ON_GRID, "verified": True, "signer": "ci@example.org"}).success
-        assert create_node("computing_core__package", {"ecosystem": "deb", "name": "libx", "version": "1.0", "purl": LIBX}).success
-        assert create_node("computing_core__package", {"ecosystem": "deb", "name": "liby", "version": "2.1", "purl": "pkg:deb/ubuntu/liby@2.1"}).success
+        assert create_node("computing_core__package", {"ecosystem": "deb", "distro": "debian", "name": "libx", "version": "1.0", "purl": LIBX}).success
+        assert create_node("computing_core__package", {"ecosystem": "deb", "distro": "ubuntu", "name": "liby", "version": "2.1", "purl": "pkg:deb/ubuntu/liby@2.1"}).success
         server = instance()
         server.vulns[DIGEST] = [vuln("CVE-2024-0001", purl=LIBX), vuln("CVE-2024-0003", package="liby-2.1", path="/usr/lib/liby.so", purl="pkg:deb/debian/liby@2.1")]
         run_against(monkeypatch, server)
@@ -154,7 +166,7 @@ class TestAnotherCollectorsDocument:
     @pytest.mark.parametrize(
         "fields",
         [
-            {"authenticated_source": '["https://other.example/v2","acct"]'},
+            {"authenticated_source": '["https://other.example/v2","acct"]', "authenticated_transport": "tls-verified"},
             {"verification_note": "unsigned; kept by another collector"},
             {"verification_note": "unsigned; read from https://other.example/v2 as other-account"},
             {"verification_note": "no attestation was published"},
@@ -209,6 +221,6 @@ class TestOnlyThePlaceholderIsRewritten:
         if not corpus.exists():
             pytest.skip("computing_core is installed without its test corpus")
         placeholder = str(uuid.uuid4())
-        batch = sbom.parse_cyclonedx(corpus.read_bytes(), host_id=placeholder, verification=sbom.Verification("source-authenticated", source=KEY))
+        batch = sbom.parse_cyclonedx(corpus.read_bytes(), host_id=placeholder, verification=sbom.Verification("source-authenticated", source=KEY, transport="tls-verified"))
         ids = {value for edge in batch.edges for value in (edge.from_entity_id, edge.to_entity_id) if value is not None}
         assert ids == {placeholder}

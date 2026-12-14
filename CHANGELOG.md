@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.5.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* INDEXES_PLATFORM_IMAGE__anchore is removed; a grid holding it is reloaded, not migrated. Requires computing_core >= 0.16.1.
+
+### Features
+
+* write the image-index link as computing_core's INDEXES_PLATFORM_IMAGE ([2a57a82](https://github.com/unified-systems-com/anchore-tap/commit/2a57a823a4bc564e4a7aa028eec3eae9aab053f8))
+
+## [0.4.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.5...v0.4.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* every run configuration must state sbom.plaintext_sources (true or false) before it runs again; requires computing_core >= 0.16.0.
+
+### Features
+
+* join findings to packages by the full key, parse plain-http SBOMs where allowed, and link findings to their SBOM ([e9448d6](https://github.com/unified-systems-com/anchore-tap/commit/e9448d656d23fe07650a8a1f32dc61dc86733ee4))
+
+
+### Documentation
+
+* the field steps for the distro key and plain-http SBOMs, in order ([264096c](https://github.com/unified-systems-com/anchore-tap/commit/264096ca4e84964c95ecf90091353c7993055312))
+
+## [0.3.5](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.4...v0.3.5) (2026-12-13)
+
+
+### Features
+
+* neutral findings are found on their image host ([43033f1](https://github.com/unified-systems-com/anchore-tap/commit/43033f147f63d5f779e8f4d696dd5184c0be28a0))
+* neutral findings are found on their image host ([1b9a543](https://github.com/unified-systems-com/anchore-tap/commit/1b9a543c21679fc4916ec1ebdb3119f2c53876a4))
+
 ## [0.3.4](https://github.com/unified-systems-com/anchore-tap/compare/v0.3.3...v0.3.4) (2026-12-08)
 
 

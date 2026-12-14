@@ -1,7 +1,7 @@
 {
   "slug": "FOUND_IN_PACKAGE__anchore",
   "name": "Found In Package",
-  "description": "An Anchore finding concerns the package Anchore matched the vulnerability against. Written only when that package node exists.",
+  "description": "An Anchore finding concerns the package its purl names, by computing_core's full package key (ecosystem, distro, name, version; package_identity). The package is the one in the image's parsed SBOM, else the one another source wrote under the same key, else one created from the finding with its key fields only where create.packages_from_findings is on (George, Q92 D1a to D1c, 2026-12-13). A finding whose purl states no package identity gets no edge.",
   "sources": [
     "anchore__anchore_finding"
   ],

@@ -162,6 +162,12 @@ def provider_node(ref: str, entity_type: str, name: str, fields: dict[str, Any],
     return {"entity": {"ref": ref, "entity_type": entity_type, "name": name[:255], "dimensions": dimensions}, "node": fields}
 
 
+def package_key(key: tuple[str, str, str, str]) -> dict[str, str]:
+    """computing_core's package natural key as GRIFT names it: (ecosystem, distro, name, version)."""
+    ecosystem, distro, name, version = key
+    return {"ecosystem": ecosystem, "distro": distro, "name": name, "version": version}
+
+
 def typed_node(ref: str, entity_type: str, name: str, fields: dict[str, Any], dimensions: dict[str, str]) -> dict[str, Any]:
     """A node of a type named by slug, with the dimensions its model declares.
 
