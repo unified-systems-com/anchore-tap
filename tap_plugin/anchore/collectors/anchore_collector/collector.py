@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, ClassVar
 
@@ -99,6 +100,7 @@ _SITE_SBOM_PARSED = "dc6c"
 _SITE_PACKAGE_JOINS = "63b0"
 _SITE_SBOM_PLAINTEXT = "44c2"
 _SITE_SBOM_LINKS = "932c"
+_SITE_SBOM_NOT_PARSED = "5e0a"
 _SITE_BATCHES = "c9cb"
 _SITE_POLICY = "0c47"
 _SITE_VEX = "2bfb"
@@ -135,6 +137,18 @@ KUBERNETES_LISTS = (
 
 class AnchoreCollectorError(Exception):
     """The run wrote nothing."""
+
+
+def _parse_refusal(exc: BaseException) -> str:
+    """The parser's refusal as a fixed reason: which of its caps a document met, or that it refused it otherwise."""
+    text = str(exc)
+    if isinstance(exc, RecursionError) or "depth cap" in text:
+        return "CycloneDX over the parser's depth cap (computing_core)"
+    if "size cap" in text:
+        return "CycloneDX over the parser's size cap (computing_core)"
+    if "component cap" in text:
+        return "CycloneDX over the parser's component cap (computing_core)"
+    return "CycloneDX the parser refused (the not-read list names why)"
 
 
 class _ScannerSkipped(Exception):
@@ -215,6 +229,8 @@ class _Scanner:
     #: SBOMs parsed over plain http (the run asked and the installation allowed it), and ones the installation refused.
     sboms_plaintext: int = 0
     sboms_plaintext_refused: int = 0
+    #: Every SBOM document recorded and not parsed into an inventory, by a fixed reason (ANCHORE-4, 2026-12-14).
+    sboms_not_parsed: Counter[str] = field(default_factory=Counter)
     #: How each image finding met its package (req-anchore-sbom-6, George Q92): in its image's parsed SBOM, elsewhere
     #: on the grid, created from the finding, not created (setting off), or with no package identity in its purl.
     package_joins: dict[str, int] = field(default_factory=dict)
@@ -635,6 +651,9 @@ class AnchoreCollector(CollectorBase):
         if credential.plaintext:
             # Allowed on purpose (the operator wrote the scheme), but never silent.
             self._report.warn(_SITE_PLAINTEXT, "PLAINTEXT_TRANSPORT", f"{credential.qualified}: this instance is read over plain http, so the credential and every response cross the network unencrypted.", message_data={"credential": credential.qualified})
+            if credential.settings.sbom_plaintext_sources and not plaintext_sources_allowed():
+                # Said before anything is read, so it shows even when the run reads no image or ends early (ANCHORE-4).
+                self._report.warn(_SITE_PLAINTEXT, "SBOM_PLAINTEXT_SETTING_INEFFECTIVE", f"{credential.qualified}: sbom.plaintext_sources is true, but this installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV} is not allow), so no SBOM from this instance will be parsed. Set {PLAINTEXT_SOURCES_ENV}=allow on the installation and restart it, or set sbom.plaintext_sources to false.", message_data={"credential": credential.qualified, "setting": "sbom.plaintext_sources", "installation": PLAINTEXT_SOURCES_ENV})
 
         # The instance is named, not addressed (anchore-tap#106), so a second address is the same scanner. That is the
         # point when it is the same installation through another proxy, port or scheme, and a collision when two
@@ -806,6 +825,11 @@ class AnchoreCollector(CollectorBase):
             self._report.warn(_SITE_SBOM_PLAINTEXT, "SBOMS_PARSED_OVER_PLAINTEXT", f"{credential.qualified}: {out.sboms_plaintext} SBOM(s) were parsed though fetched over plain http (sbom.plaintext_sources is true and {PLAINTEXT_SOURCES_ENV}=allow); nothing ties their bytes to the instance, and each document records its transport as plaintext.", message_data={"plaintext": out.sboms_plaintext})
         if out.sboms_plaintext_refused:
             self._report.warn(_SITE_SBOM_PLAINTEXT, "SBOMS_PLAINTEXT_REFUSED", f"{credential.qualified}: sbom.plaintext_sources is true, but this installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV}), so {out.sboms_plaintext_refused} SBOM(s) were recorded and not parsed.", message_data={"refused": out.sboms_plaintext_refused})
+        if out.sboms_not_parsed:
+            # Every document recorded and not parsed, with its reason; never only in the not-read list (ANCHORE-4).
+            total = sum(out.sboms_not_parsed.values())
+            reasons = "; ".join(f"{count} {why}" for why, count in sorted(out.sboms_not_parsed.items()))
+            self._report.warn(_SITE_SBOM_NOT_PARSED, "SBOMS_NOT_PARSED", f"{credential.qualified}: {total} SBOM document(s) were recorded and not parsed, so no package inventory was written from them: {reasons}. Each CycloneDX one is also listed as not read on the scan run.", message_data={"not_parsed": total, "reasons": dict(sorted(out.sboms_not_parsed.items()))})
         if out.package_joins:
             # How each finding met its package, by the full key (Q92); a finding with no package identity is counted, not dropped.
             joins = ", ".join(f"{count} {how}" for how, count in sorted(out.package_joins.items()))
@@ -1597,6 +1621,8 @@ class AnchoreCollector(CollectorBase):
                 out.nodes.append(node)
             read.append(scope)
             out.sboms += 1
+            if source_id != "sbom_cyclonedx":
+                out.sboms_not_parsed[f"{decompose.SBOM_FORMATS[source_id]}: this plugin parses only CycloneDX"] += 1
             # One relationship, one edge per batch: the same bytes can be served under two formats, or by two scanners.
             if decompose.OCI_DIGEST.fullmatch(digest) and (content, digest) not in out.describes and (content, digest) not in shared.describes:
                 out.describes.add((content, digest))
@@ -1625,23 +1651,28 @@ class AnchoreCollector(CollectorBase):
         """
         none: tuple[bool, ImageSbom] = (False, ImageSbom())
         if not decompose.OCI_DIGEST.fullmatch(digest):
+            out.sboms_not_parsed["the image digest is not a plain sha256 digest, so no host can be named"] += 1
             return none
         transport = "tls-verified"
         if credential.plaintext:
             if not credential.settings.sbom_plaintext_sources:
+                out.sboms_not_parsed["plain http, and sbom.plaintext_sources is false"] += 1
                 not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "the instance is read over plain http and sbom.plaintext_sources is false, so its SBOM is not source-authenticated; it was recorded and not parsed"})
                 return none
             if not plaintext_sources_allowed():
                 out.sboms_plaintext_refused += 1
+                out.sboms_not_parsed[f"plain http, and the installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV})"] += 1
                 not_read.append({"scope": f"sbom-inventory:{digest}", "reason": f"the instance is read over plain http and sbom.plaintext_sources is true, but this installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV}); it was recorded and not parsed"})
                 return none
             transport = "plaintext"
         if len(credential.scanner_key) > 512:
+            out.sboms_not_parsed["the scanner key is too long to name as the document's source"] += 1
             not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "the scanner key is too long to name as the document's source; the SBOM was recorded and not parsed"})
             return none
         state = store.sbom_document_state(content)
         if state is not None and state["verified"] is False:
             # Not read is never clean: the inventory was deliberately not taken, and the run says so.
+            out.sboms_not_parsed["the grid holds the document as refused by a verifier"] += 1
             not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "the grid holds this document as refused by a verifier, so it was not parsed"})
             return none
         # The parser names the host by entity id; a host staged in this batch has none yet. A placeholder
@@ -1650,6 +1681,7 @@ class AnchoreCollector(CollectorBase):
         try:
             parsed = parse_cyclonedx(body, host_id=placeholder, verification=Verification("source-authenticated", source=credential.scanner_key, transport=transport))
         except (SbomParseError, ValueError, RecursionError) as exc:
+            out.sboms_not_parsed[_parse_refusal(exc)] += 1
             not_read.append({"scope": f"sbom-inventory:{digest}", "reason": f"the CycloneDX document was recorded and not parsed ({str(exc)[:200]})"})
             return none
         out.sboms_parsed += 1
@@ -1685,6 +1717,7 @@ class AnchoreCollector(CollectorBase):
                 held = store.packages_on_grid(set(packages.values()))
                 packages = {purl: key for purl, key in packages.items() if key in held}
                 if state is None or state["verified"] is not True:
+                    out.sboms_not_parsed["another scanner or collector holds the document unverified; no inventory was written from it"] += 1
                     not_read.append({"scope": f"sbom-inventory:{digest}", "reason": "another scanner or collector holds this document unverified, so its row was left as it is and no inventory was written from it"})
             return False, ImageSbom(packages, image_distro, content)
         host_key = {"entity_type": "computing_core__host", "key": decompose.host_key(digest)}

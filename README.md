@@ -55,12 +55,13 @@ in this order:
 3. In the Anchore run configuration, set `sbom.plaintext_sources: true` and save it. A configuration saved before this
    release is refused until it states this setting; one read over TLS can state `false`, which changes nothing there.
 4. On the server, set `TAP_COMPUTING_CORE_SBOM_PLAINTEXT_SOURCES=allow` in the environment of the TAP processes and
-   restart them, since the environment is read at startup. Unset, it is `refuse`, and the run warns
-   `SBOMS_PLAINTEXT_REFUSED`.
+   restart them, since the environment is read at startup. Unset, it is `refuse`: the run warns
+   `SBOM_PLAINTEXT_SETTING_INEFFECTIVE` before it reads anything, and `SBOMS_PLAINTEXT_REFUSED` after.
 
 With both set, the next run parses the SBOMs, records each one's transport as `plaintext`, warns
 `SBOMS_PARSED_OVER_PLAINTEXT`, and joins findings to the packages they list; `PACKAGE_JOINS` in the run report says how
-each finding met its package.
+each finding met its package. `SBOMS_NOT_PARSED` counts every SBOM the run recorded and did not parse, by reason: SPDX
+and Anchore-native documents are recorded only, and a CycloneDX document over the parser's size cap is not parsed.
 
 ## Upgrading to tap 0.7
 
