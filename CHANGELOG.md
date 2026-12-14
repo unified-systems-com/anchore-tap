@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.2](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.1...v0.5.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* require computing_core 0.16.2, whose SBOM size cap is 32 MiB ([22eb9cb](https://github.com/unified-systems-com/anchore-tap/commit/22eb9cb7e7530d8065249670b6cf48f4eb0612a9))
+* require computing_core 0.16.2, whose SBOM size cap is 32 MiB ([dee0de7](https://github.com/unified-systems-com/anchore-tap/commit/dee0de795f6f501e5441c877e69c9edab0df117b))
+* say a size-refused SBOM is this scanner's own record, not a refusal ([266af81](https://github.com/unified-systems-com/anchore-tap/commit/266af81eebb6736b0ad68e145229514b55d7a42c))
+
 ## [0.5.1](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 
