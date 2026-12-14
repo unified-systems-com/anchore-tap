@@ -180,7 +180,7 @@ class TestPlaintextSources:
         document = SbomDocument.objects.get(content_digest=CONTENT)
         assert (document.authenticated_transport, document.verified) == ("plaintext", None)
         assert Package.objects.filter(name="libx").exists() and edges("FOUND_IN_PACKAGE__anchore")
-        assert [m["message_code"] for m in ctx.report.entries("warn") if m["message_code"].startswith("SBOMS_")] == [
+        assert [m["message_code"] for m in ctx.report.entries("warn") if m["message_code"].startswith("SBOMS_") and m["message_code"] != "SBOMS_NOT_PARSED"] == [
             "SBOMS_PARSED_OVER_PLAINTEXT"
         ]
 
@@ -198,7 +198,7 @@ class TestPlaintextSources:
         # package may still be created from the finding (create.packages_from_findings), which is not inventory.
         assert edges("INSTALLS_PACKAGE__computing_core") == []
         assert SbomDocument.objects.get(content_digest=CONTENT).authenticated_source == ""
-        assert [m["message_code"] for m in ctx.report.entries("warn") if m["message_code"].startswith("SBOMS_")] == [
+        assert [m["message_code"] for m in ctx.report.entries("warn") if m["message_code"].startswith("SBOMS_") and m["message_code"] != "SBOMS_NOT_PARSED"] == [
             "SBOMS_PLAINTEXT_REFUSED"
         ]
 
@@ -210,10 +210,78 @@ class TestPlaintextSources:
         # package may still be created from the finding (create.packages_from_findings), which is not inventory.
         assert edges("INSTALLS_PACKAGE__computing_core") == []
         assert SbomDocument.objects.get(content_digest=CONTENT).authenticated_source == ""
-        assert not [m for m in ctx.report.entries("warn") if m["message_code"].startswith("SBOMS_")]
+        assert not [m for m in ctx.report.entries("warn") if m["message_code"].startswith("SBOMS_") and m["message_code"] != "SBOMS_NOT_PARSED"]
 
     @pytest.mark.spec("req-anchore-sbom-10")
     def test_over_tls_the_setting_changes_nothing(self, secrets, monkeypatch):
         monkeypatch.delenv(PLAINTEXT_SOURCES_ENV, raising=False)
         run_against(monkeypatch, instance(), with_settings(runconfig.config(), sbom__plaintext_sources=True))
         assert SbomDocument.objects.get(content_digest=CONTENT).authenticated_transport == "tls-verified"
+
+
+RECORDED_ONLY = {"anchore-native: this plugin parses only CycloneDX": 1, "spdx: this plugin parses only CycloneDX": 1}
+
+
+def not_parsed(ctx) -> dict[str, int]:
+    """The warning's reasons, less the SPDX and native documents the fake instance always serves."""
+    found = [m for m in ctx.report.entries("warn") if m["message_code"] == "SBOMS_NOT_PARSED"]
+    reasons = found[0]["message_data"]["reasons"] if found else {}
+    return {why: n for why, n in reasons.items() if why not in RECORDED_ONLY}
+
+
+@pytest.mark.django_db
+class TestEverySbomNotParsedIsWarned:
+    """ANCHORE-4 (George's 0.5.0 field run, 2026-12-14): a document recorded and not parsed is never only in the
+    scan run's not-read list; the run's diagnostics warn with a count per fixed reason (req-anchore-sbom-12)."""
+
+    @pytest.mark.spec("req-anchore-sbom-12")
+    def test_a_document_over_the_parsers_size_cap_is_warned_with_that_reason(self, secrets, monkeypatch):
+        import tap_plugin.computing_core.sbom.parser as parser
+
+        monkeypatch.setattr(parser, "MAX_BYTES", 64)
+        ctx = run_against(monkeypatch, instance())
+        assert not_parsed(ctx) == {"CycloneDX over the parser's size cap (computing_core)": 1}
+        assert edges("FOUND_IN_SBOM__anchore") == []
+
+    @pytest.mark.spec("req-anchore-sbom-12")
+    def test_spdx_and_native_documents_are_warned_as_recorded_only(self, secrets, monkeypatch):
+        ctx = run_against(monkeypatch, instance())
+        (warning,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "SBOMS_NOT_PARSED"]
+        assert warning["message_data"] == {"not_parsed": 2, "reasons": RECORDED_ONLY}
+
+    @pytest.mark.spec("req-anchore-sbom-12")
+    def test_plain_http_refused_by_the_installation_is_warned_with_that_reason(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(PLAINTEXT_SOURCES_ENV, "refuse")
+        ctx = run_against(monkeypatch, instance(), TestPlaintextSources()._plain(tmp_path, monkeypatch, True))
+        assert not_parsed(ctx) == {
+            f"plain http, and the installation refuses plaintext SBOM sources ({PLAINTEXT_SOURCES_ENV})": 1
+        }
+
+    @pytest.mark.spec("req-anchore-sbom-12")
+    def test_plain_http_not_asked_is_warned_with_that_reason(self, tmp_path, monkeypatch):
+        ctx = run_against(monkeypatch, instance(), TestPlaintextSources()._plain(tmp_path, monkeypatch, False))
+        assert not_parsed(ctx) == {"plain http, and sbom.plaintext_sources is false": 1}
+
+    @pytest.mark.spec("req-anchore-sbom-12")
+    def test_a_parsed_document_is_not_warned(self, secrets, monkeypatch):
+        assert not_parsed(run_against(monkeypatch, instance())) == {}
+
+
+@pytest.mark.django_db
+class TestTheSettingIsCheckedBeforeTheRunReads:
+    @pytest.mark.spec("req-anchore-sbom-13")
+    def test_asked_but_refused_by_the_installation_is_warned_before_any_image_is_read(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(PLAINTEXT_SOURCES_ENV, "refuse")
+        server = instance()
+        server.images = []
+        ctx = run_against(monkeypatch, server, TestPlaintextSources()._plain(tmp_path, monkeypatch, True))
+        codes = [m["message_code"] for m in ctx.report.entries("warn")]
+        assert "SBOM_PLAINTEXT_SETTING_INEFFECTIVE" in codes
+        assert codes.index("SBOM_PLAINTEXT_SETTING_INEFFECTIVE") == codes.index("PLAINTEXT_TRANSPORT") + 1
+
+    @pytest.mark.spec("req-anchore-sbom-13")
+    @pytest.mark.parametrize(("asked", "installation"), [(True, "allow"), (False, "refuse")])
+    def test_otherwise_it_is_not_warned(self, tmp_path, monkeypatch, asked, installation):
+        monkeypatch.setenv(PLAINTEXT_SOURCES_ENV, installation)
+        ctx = run_against(monkeypatch, instance(), TestPlaintextSources()._plain(tmp_path, monkeypatch, asked))
+        assert "SBOM_PLAINTEXT_SETTING_INEFFECTIVE" not in [m["message_code"] for m in ctx.report.entries("warn")]
