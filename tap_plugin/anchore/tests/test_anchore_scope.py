@@ -106,6 +106,7 @@ class TestSettings:
         assert recorded["scope"]["running_only"] is True
         assert recorded["create"] == {"kubernetes": True, "ecs": False, "packages_from_findings": True}
         assert recorded["sbom"] == {"plaintext_sources": False}
+        assert recorded["vulnerabilities"] == {"vendor_only": False}
         assert recorded["inventory_max_age_hours"] == 24
         assert "pw-not-a-real-secret-value" not in repr(recorded)
 

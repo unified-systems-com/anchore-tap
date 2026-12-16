@@ -471,6 +471,7 @@ def gather() -> GridFacts:
                 "scope.aws_account_ids": f"{len(scope.get('aws_account_ids') or [])} listed",
                 "scope.context_prefixes": f"{len(scope.get('context_prefixes') or [])} listed",
                 "scope.repository_prefixes": f"{len(scope.get('repository_prefixes') or [])} listed",
+                "vulnerabilities.vendor_only": _flag((settings.get("vulnerabilities") if isinstance(settings.get("vulnerabilities"), dict) else {}).get("vendor_only")),
             }
             one.images = {
                 name: getattr(latest, name)

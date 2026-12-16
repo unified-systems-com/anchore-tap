@@ -5,5 +5,6 @@
   "limits": {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}},
   "create": {"kubernetes": true, "ecs": false, "packages_from_findings": true},
   "sbom": {"plaintext_sources": false},
+  "vulnerabilities": {"vendor_only": false},
   "annotation_excluded_keys": []
 }

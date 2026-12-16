@@ -12,6 +12,7 @@
     "limits",
     "create",
     "sbom",
+    "vulnerabilities",
     "annotation_excluded_keys"
   ],
   "properties": {
@@ -169,6 +170,20 @@
       },
       "required": [
         "plaintext_sources"
+      ]
+    },
+    "vulnerabilities": {
+      "description": "How the collector asks Anchore for an image's vulnerabilities (req-anchore-vulnerability-filter, anchore-tap#128). Required. Strict: no other key is accepted.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vendor_only": {
+          "description": "Sent as Anchore's vendor_only parameter on every vulnerability read. True leaves out the vulnerabilities the image's distribution vendor has said it will not fix (Anchore's own default when the parameter is absent). False reads them too, and each lands with will_not_fix true. Required, no default: the plugin never leaves the choice to the instance.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "vendor_only"
       ]
     },
     "annotation_excluded_keys": {
