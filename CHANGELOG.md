@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.3](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.2...v0.5.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* give the vendor_only tests their own fixtures, not an imported one ([183604e](https://github.com/unified-systems-com/anchore-tap/commit/183604efeb034c2201c0c209bcefa019c33dd0ce))
+* require vulnerabilities.vendor_only and send it on every vulnerability read ([bfac5ff](https://github.com/unified-systems-com/anchore-tap/commit/bfac5ffc769b1a05c2ebbddda68fa250eeea3dcd))
+* require vulnerabilities.vendor_only and send it on every vulnerability read ([d30a656](https://github.com/unified-systems-com/anchore-tap/commit/d30a65674d96ebe56106a694e286bea83af57424))
+
 ## [0.5.2](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.1...v0.5.2) (2026-12-14)
 
 
