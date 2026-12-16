@@ -5,19 +5,38 @@ vendor will not fix is left out unless the request sends vendor_only=false. The 
 spec-derived, not recorded from an instance.
 """
 
+import socket
+
 import pytest
 import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model registration
 import tap_plugin.compliance_core.models as compliance  # noqa: F401 — trigger model registration
 import tap_plugin.computing_core.models as computing  # noqa: F401 — trigger model registration
-
 from tap_plugin.anchore import credential as cred
 from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector, require_vendor_only_setting
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.tests import runconfig
+from tap_plugin.anchore.tests.test_anchore_credential import data, write
 from tap_plugin.anchore.tests.test_collector_package_joins import with_settings
-from tap_plugin.anchore.tests.test_collector_run import DIGEST, Instance, findings, no_sockets, run_against, secrets, vuln  # noqa: F401 — fixtures
+from tap_plugin.anchore.tests.test_collector_run import DIGEST, Instance, findings, run_against, vuln
 
 WONT_FIX = "CVE-2019-0001"
+
+
+@pytest.fixture(autouse=True)
+def no_sockets(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError("these tests must not open a socket")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    """One envelope, served to the collector (the harness's secrets fixture, under its own name)."""
+    write(tmp_path, "demo", data("basic"))
+    runconfig.serve(monkeypatch, tmp_path)
+    return tmp_path
 
 
 def instance() -> Instance:
@@ -42,7 +61,7 @@ def filter_line(ctx) -> dict:
 
 @pytest.mark.django_db
 class TestTheFilterIsSent:
-    def test_false_reads_the_will_not_fix_finding_and_marks_it(self, secrets, monkeypatch):
+    def test_false_reads_the_will_not_fix_finding_and_marks_it(self, served, monkeypatch):
         server = instance()
         ctx = run_against(monkeypatch, server, configured(False))
         got = {vuln_id: f.will_not_fix for (vuln_id, _), f in findings().items()}
@@ -54,14 +73,14 @@ class TestTheFilterIsSent:
             "will_not_fix_unobserved": 0,
         }
 
-    def test_true_is_sent_as_stated_and_the_finding_is_left_out(self, secrets, monkeypatch):
+    def test_true_is_sent_as_stated_and_the_finding_is_left_out(self, served, monkeypatch):
         server = instance()
         ctx = run_against(monkeypatch, server, configured(True))
         assert {vuln_id for vuln_id, _ in findings()} == {"CVE-2024-0001"}
         assert vuln_urls(server) and all("vendor_only=true" in url for url in vuln_urls(server))
         assert filter_line(ctx)["message_data"]["vendor_only"] is True
 
-    def test_the_read_retried_without_the_base_parameter_still_sends_the_filter(self, secrets, monkeypatch):
+    def test_the_read_retried_without_the_base_parameter_still_sends_the_filter(self, served, monkeypatch):
         server = instance()
         server.refuse_base = 400
         run_against(monkeypatch, server, configured(False))
@@ -69,14 +88,14 @@ class TestTheFilterIsSent:
         assert retried and all("vendor_only=false" in url for url in retried)
         assert {vuln_id: f.will_not_fix for (vuln_id, _), f in findings().items()}[WONT_FIX] is True
 
-    def test_the_setting_is_recorded_on_the_scan_run(self, secrets, monkeypatch):
+    def test_the_setting_is_recorded_on_the_scan_run(self, served, monkeypatch):
         run_against(monkeypatch, instance(), configured(False))
         assert AnchoreScanRun.objects.get().settings["vulnerabilities"] == {"vendor_only": False}
 
 
 @pytest.mark.django_db
 class TestResolution:
-    def test_turning_the_filter_on_does_not_resolve_a_held_will_not_fix_finding(self, secrets, monkeypatch):
+    def test_turning_the_filter_on_does_not_resolve_a_held_will_not_fix_finding(self, served, monkeypatch):
         """vendor_only=true hides such a finding, so its absence from the read is not an observation."""
         server = instance()
         run_against(monkeypatch, server, configured(False))
@@ -85,7 +104,7 @@ class TestResolution:
         assert states[WONT_FIX] == states["CVE-2024-0001"] != "resolved"
         assert filter_line(ctx)["message_data"]["will_not_fix_unobserved"] == 1
 
-    def test_with_the_filter_off_a_will_not_fix_finding_that_is_gone_is_resolved(self, secrets, monkeypatch):
+    def test_with_the_filter_off_a_will_not_fix_finding_that_is_gone_is_resolved(self, served, monkeypatch):
         server = instance()
         run_against(monkeypatch, server, configured(False))
         server.vulns[DIGEST] = [vuln("CVE-2024-0001")]
