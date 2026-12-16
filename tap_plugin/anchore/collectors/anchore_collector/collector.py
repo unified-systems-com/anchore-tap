@@ -89,6 +89,7 @@ _SITE_HOST_CREATED = "729b"
 _SITE_PLAINTEXT = "684a"
 _SITE_INVENTORY_NOT_READ = "8828"
 _SITE_SCOPE = "8f55"
+_SITE_VULN_FILTER = "a7d1"
 _SITE_INVENTORY_UNUSABLE = "a83a"
 _SITE_ECS_LINK = "2f25"
 _SITE_ECS_CREATE = "b1f6"
@@ -176,6 +177,10 @@ class _Scanner:
     nodes: list[dict[str, Any]] = field(default_factory=list)
     edges: list[dict[str, Any]] = field(default_factory=list)
     findings: int = 0
+    #: Findings read this run that Anchore marked will_not_fix (only possible with vendor_only false).
+    findings_will_not_fix: int = 0
+    #: Held will-not-fix findings left as they were because vendor_only true hides them from the read.
+    will_not_fix_unobserved: int = 0
     resolved: int = 0
     images_read: int = 0
     images_not_read: int = 0
@@ -412,6 +417,22 @@ def require_sbom_setting(settings: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+def require_vendor_only_setting(settings: dict[str, Any]) -> dict[str, Any]:
+    """Run configuration version 4 -> 5: ``vulnerabilities.vendor_only`` is required (anchore-tap#128, Q85c).
+
+    Before version 5 the collector never sent Anchore's vendor_only, so the instance applied its own
+    default (true) and left out every vulnerability the vendor will not fix. The choice is the
+    operator's, with no default, so a version 4 configuration is refused until it states it.
+    """
+    if not isinstance(settings.get("vulnerabilities"), dict) or "vendor_only" not in settings["vulnerabilities"]:
+        raise ValueError(
+            "vulnerabilities.vendor_only is now required: set it to false to read every vulnerability, including those the "
+            "image's distribution vendor will not fix (each lands with will_not_fix true), or true to leave those out as "
+            "earlier versions silently did, then save the configuration again"
+        )
+    return settings
+
+
 @dataclass
 class ImageSbom:
     """What one image's CycloneDX SBOM gave this run: its packages and the document that was parsed (empty when none)."""
@@ -436,12 +457,13 @@ class AnchoreCollector(CollectorBase):
 
     # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 4
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 5
     # Version 2 added the required instance_name (anchore-tap#106); version 3 moved it to the envelope (ruled
     # 2026-12-06). A step sees only the settings, never the envelope: a version 1 configuration passes, and one
     # still holding the name is refused until the operator moves it, so a name is never discarded unseen.
     # Version 4 requires sbom.plaintext_sources (Q97d) and refuses a configuration that does not state it.
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope, 4: require_sbom_setting}
+    # Version 5 requires vulnerabilities.vendor_only (anchore-tap#128) and refuses one that does not state it.
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope, 4: require_sbom_setting, 5: require_vendor_only_setting}
     # Two runs of one configuration read the same scanner and would resolve each other's findings
     # from reads taken at different times, so they do not overlap.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
@@ -834,6 +856,10 @@ class AnchoreCollector(CollectorBase):
             # How each finding met its package, by the full key (Q92); a finding with no package identity is counted, not dropped.
             joins = ", ".join(f"{count} {how}" for how, count in sorted(out.package_joins.items()))
             self._report.info(_SITE_PACKAGE_JOINS, "PACKAGE_JOINS", f"{credential.qualified}: {out.package_links} finding(s) joined to a package ({joins}); {len(out.packages_created)} package(s) created from findings.", message_data={"links": out.package_links, "joins": dict(sorted(out.package_joins.items())), "created": len(out.packages_created)})
+        if credential.settings.vendor_only:
+            self._report.info(_SITE_VULN_FILTER, "VULNERABILITY_FILTER", f"{credential.qualified}: vulnerabilities.vendor_only is true, so Anchore left out the vulnerabilities the vendor will not fix; {out.will_not_fix_unobserved} held will-not-fix finding(s) were not in the read and were left as they were. Set it to false to read them.", message_data={"vendor_only": True, "will_not_fix_read": out.findings_will_not_fix, "will_not_fix_unobserved": out.will_not_fix_unobserved})
+        else:
+            self._report.info(_SITE_VULN_FILTER, "VULNERABILITY_FILTER", f"{credential.qualified}: vulnerabilities.vendor_only is false, so every vulnerability was read; {out.findings_will_not_fix} finding(s) Anchore marks will_not_fix.", message_data={"vendor_only": False, "will_not_fix_read": out.findings_will_not_fix, "will_not_fix_unobserved": 0})
         if out.sbom_links:
             self._report.info(_SITE_SBOM_LINKS, "FINDINGS_LINKED_TO_SBOM", f"{credential.qualified}: {out.sbom_links} finding(s) joined to the SBOM document parsed for their image.", message_data={"links": out.sbom_links})
         if out.hosts_created:
@@ -870,12 +896,15 @@ class AnchoreCollector(CollectorBase):
             out.images_not_read += 1
             return
         vuln_path = fill(by_id["image_vulnerabilities"].path, image_digest=digest, vuln_type="all")
+        # vendor_only is always sent, as the configuration states it: left out, Anchore applies its own
+        # default (true) and drops what the vendor will not fix (req-anchore-vulnerability-filter-1).
+        filtered = {"vendor_only": "true" if settings.vendor_only else "false"}
         # Ask Anchore to work out the base image, so each finding says whether the base held it
         # (req-anchore-base-image-1). An instance that turns the parameter down is read without it.
-        body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path, params={"base_digest": "auto"})
+        body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path, params={**filtered, "base_digest": "auto"})
         if failure is not None and failure.refused:
             refused = failure.reason
-            body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path)
+            body, failure = _get_json(client, extract, by_id["image_vulnerabilities"], vuln_path, params=filtered)
             if failure is None:
                 out.images_base_refused += 1
                 not_read.append({"scope": f"base:{digest}", "reason": f"the instance refused base_digest=auto ({refused}); the findings were read without base-image attribution"})
@@ -899,6 +928,7 @@ class AnchoreCollector(CollectorBase):
         result = decompose.decompose_image(vulns, credential.scanner_key, digest, run_id, f"{tag}:f{index}", base)
         out.nodes.extend(result.nodes)
         out.findings += len(result.nodes)
+        out.findings_will_not_fix += sum(1 for node in result.nodes if node["node"].get("will_not_fix") is True)
         if result.skipped_entries:
             # An entry that could not be stored may be a finding already held, so absence from this
             # read proves nothing: nothing of this image is resolved.
@@ -907,6 +937,11 @@ class AnchoreCollector(CollectorBase):
             not_read.append({"scope": f"resolution:{digest}", "reason": "identity drift (the instance was reached at another address): findings absent from this read were not resolved"})
         else:
             for row in store.current_findings(credential.scanner_key, digest):
+                if settings.vendor_only and row.will_not_fix is True:
+                    # vendor_only true asks Anchore to leave such a finding out, so its absence is not
+                    # an observation that it went away (req-anchore-vulnerability-filter-4).
+                    out.will_not_fix_unobserved += (row.vulnerability_id, row.package_key) not in result.seen_keys
+                    continue
                 if (row.vulnerability_id, row.package_key) not in result.seen_keys:
                     gone = decompose.resolved_node(row, run_id, f"{tag}:r{index}:{out.resolved}")
                     out.nodes.append(gone)

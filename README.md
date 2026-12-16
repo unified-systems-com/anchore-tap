@@ -36,6 +36,19 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to the required vendor filter (run configuration version 5)
+
+Up to 0.5.2 the collector never told Anchore whether to include the vulnerabilities the distribution vendor will not
+fix, so Anchore applied its own default and left them out: every finding carried `will_not_fix` false, and old base-image
+CVEs (mostly Debian) were missing (anchore-tap#128). The choice is now a required setting, `vulnerabilities.vendor_only`,
+with no default. After upgrading, a configuration that does not state it refuses to run and names the setting.
+
+To see everything, edit the Anchore run configuration (Administrivia, CARES, the configuration's edit page) and set
+`vulnerabilities.vendor_only` to **false**, then run once. The won't-fix findings land with `will_not_fix` true, so they
+can still be told apart from the rest, and the run report's `VULNERABILITY_FILTER` line counts them. Set it to true only
+to keep the old behaviour. A configuration seeded from a boot profile is rewritten by the next boot, so set it in the
+profile instead.
+
 ## Upgrading to the 32 MiB SBOM size cap
 
 This release needs computing_core 0.16.2, whose CycloneDX parser accepts documents up to 32 MiB (8 MiB before). Large

@@ -106,7 +106,12 @@ class Instance:
                 return response(500, {"detail": "boom"})
             if self.refuse_base is not None and "base_digest" in str(request.url):
                 return response(self.refuse_base, {"detail": "unknown parameter"})
-            body = {"image_digest": digest, "vulnerabilities": self.vulns.get(digest, [])}
+            vulns = self.vulns.get(digest, [])
+            if "vendor_only=false" not in str(request.url):
+                # Anchore's own default is vendor_only=true: what the vendor will not fix is left out
+                # unless the request says otherwise (OpenAPI 2.20.0, the vulnerabilities read).
+                vulns = [v for v in vulns if not (isinstance(v, dict) and v.get("will_not_fix") is True)]
+            body = {"image_digest": digest, "vulnerabilities": vulns}
             if digest in self.base and "base_digest=auto" in str(request.url):
                 body["base_digest"] = self.base[digest]
             return response(200, body)
@@ -389,7 +394,7 @@ class TestIdentityIsNeverGuessed:
         instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": DIGEST, "analysis_status": "analyzed"}])
         ctx = run_against(monkeypatch, instance)
         assert AnchoreFinding.objects.count() == 2
-        assert sum(c.url.endswith(f"{DIGEST}/vuln/all?base_digest=auto") for c in instance.transport.calls) == 1
+        assert sum(c.url.endswith(f"{DIGEST}/vuln/all?vendor_only=false&base_digest=auto") for c in instance.transport.calls) == 1
         assert any(w["message_code"] == "IMAGES_REPEATED" for w in ctx.report.entries("warn"))
 
     def test_a_later_analyzed_entry_for_a_digest_listed_as_analyzing_is_still_read(self, secrets, monkeypatch):
@@ -406,8 +411,9 @@ class TestIdentityIsNeverGuessed:
             pass
         paths = [c.url.split("/v2", 1)[-1] for c in instance.transport.calls]
         # Everything after the probe and the image list stays under /images/<one quoted segment>/{vuln/all,sboms/<format>};
-        # the one query the client adds itself is the base-image parameter, and a digest that is not one reads no ancestors.
-        walked = [p.removesuffix("?base_digest=auto") for p in paths if p.startswith("/images/") and p != "/images"]
+        # the only query the client adds itself is the vendor filter and the base-image parameter, and a digest that is not
+        # one reads no ancestors.
+        walked = [p.removesuffix("?vendor_only=false&base_digest=auto") for p in paths if p.startswith("/images/") and p != "/images"]
         assert all("?" not in p and p.count("/") == 4 and (p.endswith("/vuln/all") or "/sboms/" in p) for p in walked)
         assert paths.count("/account") == 1 and not any("evil" in c.url.split("/v2", 1)[0] for c in instance.transport.calls)
 

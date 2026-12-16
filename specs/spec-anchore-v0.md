@@ -73,6 +73,7 @@ Six consequences shape v0:
 | req-anchore-record | [Records Kept As Returned](#records-kept-as-returned) | In Development | Each Anchore-owned node keeps the upstream record it was made from, every key, beside the fields taken from it |
 | req-anchore-image-policy | [Policy Evaluation Per Image](#policy-evaluation-per-image) | In Development | Anchore's pass or fail verdict on each image, per tag and policy, with the evaluation as returned |
 | req-anchore-base-image | [Base Image Attribution](#base-image-attribution) | In Development | Each finding says whether its package came with the base image and which base; an image is joined to the images it was built on |
+| req-anchore-vulnerability-filter | [The Vendor Filter](#the-vendor-filter) | Implemented | Whether findings the vendor will not fix are read is the run configuration's stated choice, sent on every vulnerability read; never Anchore's default |
 | req-anchore-inventory | [Runtime Inventory: Images In Use](#runtime-inventory-images-in-use) | In Development | The flat list of images in use, per context, with when each was last seen |
 | req-anchore-inventory-kubernetes | [Runtime Inventory: Kubernetes](#runtime-inventory-kubernetes) | In Development | Cluster, namespace, node, pod and container written into `computing_core`'s Kubernetes types when `create.kubernetes` is on, joined to the image host |
 | req-anchore-shared | [Shared Nodes With Provider Collectors](#shared-nodes-with-provider-collectors) | Proposed | The provider collector wins. Anchore never writes an existing provider-owned node; by default it only links, and with `create.ecs` it creates the ECS nodes the grid lacks |
@@ -131,7 +132,7 @@ RID: `req-anchore-run-configuration`
 
 Status: `In Development`
 
-Each run of the collector reads one run configuration (`req-tap-cares-runconfig-schema`, tap 0.6.0). The configuration's `secret_ref` names the `anchore_api_credential` envelope that reaches the instance (`req-anchore-connection`), and its settings say which account to read and what to read. The settings schema is the plugin's own (`tap_plugin/anchore/schemas/anchore_run_configuration.schema.json`, strict, a `description` on the top level and every field), declared on the collector as `CONFIG_SCHEMA` at `CONFIG_SCHEMA_VERSION` 3. Version 2 put `instance_name` in the settings and version 3 moved it to the envelope (ruled 2026-12-06). A step sees only the settings, so the 1→2 step passes a configuration unchanged and the 2→3 step refuses one still holding the name until the operator has moved it, so a name is neither invented nor discarded unseen. and the envelope's schema is declared as `SECRET_KINDS`.
+Each run of the collector reads one run configuration (`req-tap-cares-runconfig-schema`, tap 0.6.0). The configuration's `secret_ref` names the `anchore_api_credential` envelope that reaches the instance (`req-anchore-connection`), and its settings say which account to read and what to read. The settings schema is the plugin's own (`tap_plugin/anchore/schemas/anchore_run_configuration.schema.json`, strict, a `description` on the top level and every field), declared on the collector as `CONFIG_SCHEMA` at `CONFIG_SCHEMA_VERSION` 5, and the envelope's schema is declared as `SECRET_KINDS`. Version 2 put `instance_name` in the settings and version 3 moved it to the envelope (ruled 2026-12-06). A step sees only the settings, so the 1→2 step passes a configuration unchanged and the 2→3 step refuses one still holding the name until the operator has moved it, so a name is neither invented nor discarded unseen. Version 4 requires `sbom.plaintext_sources` (George Q97d) and version 5 requires `vulnerabilities.vendor_only` (anchore-tap#128); each step refuses a configuration that does not state its setting, naming it, rather than choose for the operator.
 
 #### Implementation
 
@@ -142,6 +143,8 @@ The settings, every one required, so no choice is taken from an absence (ruled 2
 - `inventory_max_age_hours`: how recent a running record must be (`req-anchore-scope`).
 - `limits`: `max_response_mib`, `max_batch_rows` and `run_time`, each required; `run_time` is a choice, `{"kind": "unlimited"}` or `{"kind": "minutes", "minutes": N}`, so that no limit is stated rather than taken from a null, and core's typed form can draw it (`req-anchore-limits`).
 - `create`: `kubernetes` and `ecs`, each required (`req-anchore-scope`, `req-anchore-shared`).
+- `sbom`: `plaintext_sources`, required (`req-anchore-sbom-10`).
+- `vulnerabilities`: `vendor_only`, required, sent on every vulnerability read (`req-anchore-vulnerability-filter`).
 - `annotation_excluded_keys`: annotation keys never stored, beside the keys `computing_core` refuses (`req-anchore-inventory-kubernetes-5`); an empty list excludes nothing more. Settings that still carry `annotation_allowlist` are refused, because read under the new rule they would store every key their author meant to leave out.
 
 The plugin ships no configuration: a configurable collector's configurations come from an operator or a boot profile's `configurations` section (`req-tap-cares-runconfig-seed-guard-2`). `schemas/examples/anchore.settings.example.json` holds the values the plugin used before run configurations (64 MiB, 5000 rows, no time limit, Kubernetes on, ECS off, 24 hours), which are the values to seed when moving an existing envelope.
@@ -153,7 +156,7 @@ At run start the collector resolves the envelope and validates it and the settin
 | ACID | Title | Status | Description | Notes |
 | --- | --- | --- | --- | --- |
 | req-anchore-run-configuration-1 | One Configuration Per Run | Implemented | A run reads only its configuration's settings and the one envelope its `secret_ref` names; it reads no other envelope in scope `anchore`, and a `secret_ref` in any other scope is refused before it is resolved. | `tests/test_collector_run.py`. Core checks the envelope's kind (`SECRET_KINDS`), not its scope. |
-| req-anchore-run-configuration-2 | Every Setting Is Required | Implemented | Settings missing `account`, `scope.running_only`, `inventory_max_age_hours`, any `limits` key, either `create` key or `annotation_excluded_keys` are refused before any request, naming no value. | `tests/test_collector_limits.py`, `tests/test_anchore_credential.py` |
+| req-anchore-run-configuration-2 | Every Setting Is Required | Implemented | Settings missing `account`, `scope.running_only`, `inventory_max_age_hours`, any `limits` key, either `create` key, `sbom.plaintext_sources`, `vulnerabilities.vendor_only` or `annotation_excluded_keys` are refused before any request, naming no value. | `tests/test_collector_limits.py`, `tests/test_anchore_credential.py` |
 | req-anchore-run-configuration-3 | The Envelope Holds No Run Setting | Implemented | The envelope schema refuses `account`, `scope`, `inventory_max_age_hours`, `limits`, `create` and `annotation_excluded_keys`; an envelope in the old combined shape is refused. The settings schema refuses `instance_name`, which is the envelope's. | `tests/test_anchore_credential.py` |
 | req-anchore-run-configuration-4 | The Account Is Confirmed With Core | Implemented | After `GET /account` names the configured account, the run calls `confirm_account` with it before any batch; core's refusal ends the run with nothing written. | `tests/test_collector_run.py` |
 | req-anchore-run-configuration-5 | The Run Records Its Configuration | Implemented | The scan run's `settings` carry the configuration's entity id and version beside the settings as applied. | `tests/test_collector_run.py` |
@@ -833,6 +836,34 @@ Unobserved, to settle on a real instance: what `auto` chooses when several ances
 | req-anchore-base-image-4 | Ancestors Are Edges | Implemented | Each ancestor Anchore lists is one `BUILT_ON_IMAGE__anchore` edge between image hosts; a second run writes no second edge; an entry naming no other image digest writes nothing. | |
 | req-anchore-base-image-5 | An Unread List Is Not An Empty One | Implemented | An ancestors read that fails or is not a list is recorded as not read under `ancestors:<digest>`, writes no edge and leaves the image's findings as read; an empty list is recorded as read. | |
 | req-anchore-base-image-6 | An Ancestor Obeys The Scope | Implemented | Nothing but a stub host and the edge is written for an ancestor; with `repository_prefixes` set, an ancestor with no tag inside them gets neither, and the finding's `base_digest` is still written. | |
+
+### The Vendor Filter
+----
+RID: `req-anchore-vulnerability-filter`
+
+Status: `Implemented`
+
+Anchore's image vulnerabilities read takes a `vendor_only` parameter. The vendor's file (OpenAPI 2.20.0): "The image distribution vendor assessment of this vulnerability differs from NVD's assessment. The vendor has indicated that they do not intend to provide a fix. Such vulnerabilities will be excluded from results when this is set to True." Its default is `true`. Up to anchore-tap 0.5.2 the collector never sent it, so the instance applied that default, and a vulnerability the vendor will not fix (most often an old CVE in a Debian base image) was never read. Every finding on the grid then carried `will_not_fix` false or null, and a second reader of the same instance with the filter off held pairs the grid did not (George's field log, ANCHORE-8, 2026-12-15; anchore-tap#128).
+
+Which of the two the grid holds is the operator's choice, stated in writing (explicit over silent defaults, George Q85c), never Anchore's default and never the plugin's.
+
+#### Implementation
+
+- **The setting.** `vulnerabilities.vendor_only` in the run configuration, a boolean, required, with no default (run configuration version 5). A version 4 configuration is refused until it states it, and the refusal names the setting.
+- **The read.** Every image vulnerabilities read carries `vendor_only` as the setting states it, `true` or `false`, including the read made again without `base_digest` (`req-anchore-base-image-2`).
+- **What lands.** With `false`, a vulnerability the vendor will not fix is read like any other and its finding carries `will_not_fix` true as Anchore returned it, so the two stay distinguishable on the grid. With `true`, none is read.
+- **Resolution.** With `true`, a held finding whose `will_not_fix` is true is not resolved for being absent from the read: the filter hid it, so its absence is not an observation. It is left as it was and counted. With `false`, such a finding is resolved like any other when the read no longer reports it.
+- **The record.** The scan run's `settings` carry `vulnerabilities.vendor_only` (`req-anchore-run-configuration-5`), and the run report has one `VULNERABILITY_FILTER` line naming the setting, the will-not-fix findings read, and the held ones left unobserved.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | --- | --- | --- |
+| req-anchore-vulnerability-filter-1 | The Filter Is Always Sent | Implemented | Every image vulnerabilities read sends `vendor_only` as the configuration states it, including the read retried without `base_digest`. | `test_collector_vendor_only.py::TestTheFilterIsSent` |
+| req-anchore-vulnerability-filter-2 | The Setting Is Required | Implemented | Settings without `vulnerabilities.vendor_only` are refused by the schema; the 4→5 step refuses a version 4 configuration, naming the setting. | `test_collector_vendor_only.py::TestTheSettingIsRequired` |
+| req-anchore-vulnerability-filter-3 | Will-Not-Fix Stays Distinguishable | Implemented | With `false`, a vulnerability the instance serves only without the filter lands with `will_not_fix` true. | Fixture: the fake instance leaves will-not-fix entries out unless the request sends `vendor_only=false`. |
+| req-anchore-vulnerability-filter-4 | A Hidden Finding Is Not Resolved | Implemented | With `true`, a held finding with `will_not_fix` true that the read did not report is left as it was and counted under `will_not_fix_unobserved`. | `test_collector_vendor_only.py::TestResolution` |
+| req-anchore-vulnerability-filter-5 | The Run Says Which | Implemented | The scan run records the setting and the run report carries one `VULNERABILITY_FILTER` line with it and both counts. | |
 
 ### Runtime Inventory: Images In Use
 ----

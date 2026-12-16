@@ -50,6 +50,9 @@ class Settings:
     max_run_minutes: int | None = None
     #: The most rows (nodes and edges) one batch of a run holds (req-anchore-limits-7).
     max_batch_rows: int = DEFAULT_MAX_BATCH_ROWS
+    #: Sent as vendor_only on every vulnerability read (req-anchore-vulnerability-filter); a run takes it
+    #: from the settings, where it is required with no default. False here only for the pure functions' tests.
+    vendor_only: bool = False
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> Settings:
@@ -73,6 +76,7 @@ class Settings:
             # The one setting with a default: on, by the owner's explicit ruling (Q92 D1c, 2026-12-13).
             create_packages_from_findings=create.get("packages_from_findings", True),
             sbom_plaintext_sources=data["sbom"]["plaintext_sources"],
+            vendor_only=data["vulnerabilities"]["vendor_only"],
         )
 
     @property
@@ -91,6 +95,7 @@ class Settings:
             "inventory_max_age_hours": self.inventory_max_age_hours,
             "create": {"kubernetes": self.create_kubernetes, "ecs": self.create_ecs, "packages_from_findings": self.create_packages_from_findings},
             "sbom": {"plaintext_sources": self.sbom_plaintext_sources},
+            "vulnerabilities": {"vendor_only": self.vendor_only},
             "limits": {"max_response_mib": self.max_response_bytes // MIB, "run_time": run_time(self.max_run_minutes), "max_batch_rows": self.max_batch_rows},
         }
 
