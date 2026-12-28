@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.3...v0.6.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* compliance_core 0.9.7 or later is required (withdrawal_reason and withdrawn_at). anchore_finding.state gains the value withdrawn, with two new nullable fields (migration 0003). Rows stored as resolved are left as they are.
+
+### Bug Fixes
+
+* a finding absent from a successful image read is withdrawn, not resolved ([#132](https://github.com/unified-systems-com/anchore-tap/issues/132)) ([0861272](https://github.com/unified-systems-com/anchore-tap/commit/0861272b656466c0a506533e44b44807ce93d442))
+
 ## [0.5.3](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.2...v0.5.3) (2026-12-16)
 
 
