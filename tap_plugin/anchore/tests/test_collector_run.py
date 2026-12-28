@@ -222,16 +222,35 @@ class TestLaterRuns:
         latest = AnchoreScanRun.objects.order_by("-finished_at").first()
         assert {f.last_seen_run_id for f in AnchoreFinding.objects.all()} == {latest.run_id}
 
-    def test_a_finding_a_successful_read_no_longer_reports_is_resolved_not_deleted(self, secrets, monkeypatch):
+    def test_a_finding_a_successful_read_no_longer_reports_is_withdrawn_not_deleted(self, secrets, monkeypatch):
+        """req-anchore-states-6: absent from a successful read is withdrawn, not_returned, never resolved."""
         instance = Instance()
         run_against(monkeypatch, instance)
         first_run = AnchoreScanRun.objects.get().run_id
         instance.vulns[DIGEST] = [vuln()]
         run_against(monkeypatch, instance)
+        second = AnchoreScanRun.objects.order_by("-finished_at").first()
         found = findings()
-        assert found[("CVE-2024-0002", DIGEST)].state == "resolved"
-        assert found[("CVE-2024-0002", DIGEST)].severity == "Low" and found[("CVE-2024-0002", DIGEST)].last_seen_run_id == first_run
-        assert found[("CVE-2024-0001", DIGEST)].state == "current"
+        gone = found[("CVE-2024-0002", DIGEST)]
+        assert (gone.state, gone.withdrawal_reason) == ("withdrawn", "not_returned")
+        assert gone.withdrawn_at == second.started_at.isoformat()
+        assert gone.severity == "Low" and gone.last_seen_run_id == first_run
+        kept = found[("CVE-2024-0001", DIGEST)]
+        assert (kept.state, kept.withdrawal_reason, kept.withdrawn_at) == ("current", None, None)
+
+    def test_a_withdrawn_finding_reported_again_is_current_again(self, secrets, monkeypatch):
+        """req-anchore-states-6: a finding Anchore reports again reopens, and its reason and time are cleared."""
+        instance = Instance()
+        run_against(monkeypatch, instance)
+        both = list(instance.vulns[DIGEST])
+        instance.vulns[DIGEST] = [vuln()]
+        run_against(monkeypatch, instance)
+        assert findings()[("CVE-2024-0002", DIGEST)].state == "withdrawn"
+        instance.vulns[DIGEST] = both
+        run_against(monkeypatch, instance)
+        back = findings()[("CVE-2024-0002", DIGEST)]
+        assert (back.state, back.withdrawal_reason, back.withdrawn_at) == ("current", None, None)
+        assert AnchoreFinding.objects.count() == 2
 
     def test_a_read_that_failed_leaves_the_findings_untouched_and_says_so(self, secrets, monkeypatch):
         instance = Instance()
@@ -253,12 +272,13 @@ class TestLaterRuns:
         latest = AnchoreScanRun.objects.order_by("-finished_at").first()
         assert [n["scope"] for n in latest.scopes_not_read] == [f"image:{DIGEST}"] and "no longer in the image list" in latest.scopes_not_read[0]["reason"]
 
-    def test_an_image_with_no_vulnerabilities_is_observed_empty_and_resolves_its_findings(self, secrets, monkeypatch):
+    def test_an_image_with_no_vulnerabilities_is_observed_empty_and_withdraws_its_findings(self, secrets, monkeypatch):
         instance = Instance()
         run_against(monkeypatch, instance)
         instance.vulns[DIGEST] = []
-        run_against(monkeypatch, instance)
-        assert {f.state for f in AnchoreFinding.objects.all()} == {"resolved"}
+        ctx = run_against(monkeypatch, instance)
+        assert {f.state for f in AnchoreFinding.objects.all()} == {"withdrawn"}
+        assert "2 withdrawn" in ctx.report.summary
 
 
 @pytest.mark.django_db

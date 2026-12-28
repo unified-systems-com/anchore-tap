@@ -32,7 +32,7 @@ _MAX_SUMMARY = 500
 #: Anchore writes this word, as text, where a finding has no fix.
 _NO_FIX = "None"
 #: Anchore finding states and the neutral status each is.
-_STATUS = {"current": "open", "resolved": "resolved"}
+_STATUS = {"current": "open", "resolved": "resolved", "withdrawn": "withdrawn"}
 
 
 def source_key(fields: dict[str, Any]) -> str:
@@ -61,6 +61,9 @@ def finding_node(ref: str, fields: dict[str, Any], dimensions: dict[str, str]) -
         "name": name,
         "summary": ", ".join(said)[:_MAX_SUMMARY],
         "status": _STATUS.get(fields.get("state") or "current", "open"),
+        # Why and when it left the open set, cleared when it is open again (req-compliance-core-finding-status).
+        "withdrawal_reason": fields.get("withdrawal_reason"),
+        "withdrawn_at": fields.get("withdrawn_at"),
         # When Anchore first detected it; left out where Anchore gave none, so a stored value is kept.
         **({"first_detected_at": detected.isoformat()} if detected is not None else {}),
     }

@@ -43,9 +43,17 @@ class TestPure:
         assert neutral.finding_key({**self.FIELDS, "severity": "Low"}) == key
         assert neutral.finding_key({**self.FIELDS, "package_key": "b" * 64}) != key
 
-    @pytest.mark.parametrize("state, status", [("current", "open"), ("resolved", "resolved"), (None, "open")])
+    @pytest.mark.parametrize("state, status", [("current", "open"), ("withdrawn", "withdrawn"), ("resolved", "resolved"), (None, "open")])
     def test_status_follows_anchores_state(self, state, status):
         assert neutral.finding_node("r", {**self.FIELDS, "state": state}, {})["node"]["status"] == status
+
+    def test_the_withdrawal_reason_and_time_ride_along_and_clear_when_open(self):
+        withdrawn = {**self.FIELDS, "state": "withdrawn", "withdrawal_reason": "not_returned", "withdrawn_at": "2026-12-28T10:00:00+00:00"}
+        node = neutral.finding_node("r", withdrawn, {})["node"]
+        assert (node["withdrawal_reason"], node["withdrawn_at"]) == ("not_returned", "2026-12-28T10:00:00+00:00")
+        # Sent as null, not left out, so a finding that is open again clears what an earlier withdrawal stored.
+        node = neutral.finding_node("r", {**self.FIELDS, "state": "current"}, {})["node"]
+        assert "withdrawal_reason" in node and node["withdrawal_reason"] is None and node["withdrawn_at"] is None
 
     def test_the_name_and_summary_say_what_and_how_bad(self):
         node = neutral.finding_node("r", self.FIELDS, {"compliance": "finding"})
@@ -154,21 +162,30 @@ class TestWritten:
         for slug in ("DETAILS_COMPLIANCE_FINDING__anchore", "CARRIES_COMPLIANCE_FINDING__compliance_core", "CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core", neutral.FOUND_ON):
             assert len(edges(slug)) == 2, slug
 
-    def test_a_finding_that_resolves_closes_its_neutral_finding(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_a_finding_no_longer_returned_withdraws_its_neutral_finding(self, monkeypatch):
+        """req-anchore-states-6: withdrawn, never resolved, so no consumer counts it as remediated."""
         instance = Instance()
         run_against(monkeypatch, instance)
+        both = list(instance.vulns[DIGEST])
         instance.vulns[DIGEST] = [vuln()]
         run_against(monkeypatch, instance)
-        status = {f.name.split(" ")[0]: f.status for f in ComplianceFinding.objects.all()}
-        assert status == {"CVE-2024-0001": "open", "CVE-2024-0002": "resolved"}
+        status = {f.name.split(" ")[0]: (f.status, f.withdrawal_reason, f.withdrawn_at is not None) for f in ComplianceFinding.objects.all()}
+        assert status == {"CVE-2024-0001": ("open", None, False), "CVE-2024-0002": ("withdrawn", "not_returned", True)}
         assert ComplianceFinding.objects.count() == 2
+        # Reported again: open, with the reason and the time cleared.
+        instance.vulns[DIGEST] = both
+        run_against(monkeypatch, instance)
+        back = ComplianceFinding.objects.get(name__startswith="CVE-2024-0002")
+        assert (back.status, back.withdrawal_reason, back.withdrawn_at) == ("open", None, None)
 
 
 @pytest.mark.django_db
 class TestStoredBeforeTheNeutralShape:
     """A finding the grid held before this plugin wrote neutral findings, resolving on its first run after."""
 
-    def test_it_gets_its_neutral_finding_resolved_with_the_carrier_and_the_vulnerability(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_it_gets_its_neutral_finding_withdrawn_with_the_carrier_and_the_vulnerability(self, monkeypatch):
         instance = Instance()
         run_against(monkeypatch, instance)
         # Put the grid back to how an older release left it: Anchore's findings, nothing neutral.
@@ -180,7 +197,7 @@ class TestStoredBeforeTheNeutralShape:
         instance.vulns[DIGEST] = [vuln()]
         run_against(monkeypatch, instance)
         closed = ComplianceFinding.objects.get(name__startswith="CVE-2024-0002")
-        assert closed.status == "resolved"
+        assert closed.status == "withdrawn"
         carriers = [e for e in edges("CARRIES_COMPLIANCE_FINDING__compliance_core") if e.to_entity_id == closed.entity_id]
         assert [e.from_entity.entity_type for e in carriers] == ["computing_core__host"]
         concerns = [e for e in edges("CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core") if e.from_entity_id == closed.entity_id]
@@ -202,7 +219,8 @@ class TestStoredBeforeTheNeutralShape:
         carriers = [e.from_entity.entity_type for e in edges("CARRIES_COMPLIANCE_FINDING__compliance_core") if e.to_entity_id == finding.entity_id]
         assert carriers == ["computing_core__host"]
 
-    def test_a_resolving_finding_a_package_carries_gains_no_second_carrier(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_a_withdrawn_finding_a_package_carries_gains_no_second_carrier(self, monkeypatch):
         from tap_plugin.anchore.tests.test_collector_sbom_inventory import instance as with_inventory
 
         server = with_inventory()
@@ -211,7 +229,7 @@ class TestStoredBeforeTheNeutralShape:
         run_against(monkeypatch, server)
         closed = ComplianceFinding.objects.get(name__startswith="CVE-2024-0001")
         carriers = [e.from_entity.entity_type for e in edges("CARRIES_COMPLIANCE_FINDING__compliance_core") if e.to_entity_id == closed.entity_id]
-        assert closed.status == "resolved" and carriers == ["computing_core__package"]
+        assert closed.status == "withdrawn" and carriers == ["computing_core__package"]
 
 
 @pytest.mark.django_db

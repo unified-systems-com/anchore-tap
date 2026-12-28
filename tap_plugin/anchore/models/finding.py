@@ -13,7 +13,7 @@ from tap_grid.models import BaseModel
 _STR_OR_NULL = {"type": ["string", "null"]}
 _BOOL_OR_NULL = {"type": ["boolean", "null"]}
 _LIST_OR_NULL = {"type": ["array", "null"]}
-_STATES = ["current", "resolved"]
+_STATES = ["current", "resolved", "withdrawn"]
 
 
 def package_key_for(package: str | None, package_path: str | None) -> str:
@@ -33,7 +33,7 @@ class AnchoreFinding(BaseModel):
 
     Every Anchore field is stored as Anchore returned it: no severity scale, fix model or
     identifier choice is applied (req-anchore-findings-3). A field the response did not carry is
-    null; an observed-empty list is [] (req-anchore-states-2). The key names the assertion and
+    null; an observed-empty list is [] (req-anchore-states-6). The key names the assertion and
     never the run, so two runs reporting the same assertion are one finding (-2), and it begins
     with the scanner so another instance or account never shares or resolves it (-6).
 
@@ -84,6 +84,8 @@ class AnchoreFinding(BaseModel):
         "package_key": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "state": {"type": ["string", "null"], "enum": [*_STATES, None]},
         "last_seen_run_id": _STR_OR_NULL,
+        "withdrawal_reason": {"type": ["string", "null"], "minLength": 1},
+        "withdrawn_at": {"type": ["string", "null"], "format": "date-time"},
         "severity": _STR_OR_NULL,
         "fix": _STR_OR_NULL,
         "suggested_fix_version": _STR_OR_NULL,
@@ -136,8 +138,10 @@ class AnchoreFinding(BaseModel):
     )
 
     # State, kept apart from what Anchore said.
-    state = models.CharField(max_length=16, null=True, blank=True, default=None, db_index=True, help_text="current while a read reports it, resolved once a successful read of its target no longer does; null when never observed.")
+    state = models.CharField(max_length=16, null=True, blank=True, default=None, db_index=True, help_text="current while a read reports it; withdrawn once a successful read of its target no longer does, which is not a fix (req-anchore-states-6); resolved only on rows earlier versions wrote; null when never observed.")
     last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run_id of the scan run that last saw this assertion.")
+    withdrawal_reason = models.TextField(null=True, blank=True, default=None, help_text="Why the finding was withdrawn, in compliance_core's conventions (not_returned: a successful read of its image no longer returned it); null while current.")
+    withdrawn_at = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="When it was withdrawn: the start of the run that saw it gone, ISO 8601 with a time; null while current.")
 
     # Anchore's fields, as returned.
     severity = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="Anchore's severity string exactly as returned: no enum, case change or mapping.")

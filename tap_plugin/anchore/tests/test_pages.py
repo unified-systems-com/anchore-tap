@@ -107,7 +107,7 @@ class TestSearchesOnACollectedGrid:
         assert result.success, result.errors
         server = with_inventory()
         run_against(monkeypatch, server)
-        # A second run in which one finding is gone, so the grid holds a resolved finding too.
+        # A second run in which one finding is gone, so the grid holds a withdrawn finding too.
         server.vulns[DIGEST] = server.vulns[DIGEST][:1]
         run_against(monkeypatch, server)
 
@@ -124,7 +124,7 @@ class TestSearchesOnACollectedGrid:
             needs = (search["node"].get("input_schema") or {}).get("required", [])
             rows(search["node"]["name"].removeprefix("anchore — "), **{name: DIGEST for name in needs})
 
-    def test_the_cards_count_current_and_resolved_apart(self, rows):
+    def test_the_cards_count_current_and_no_longer_reported_apart(self, rows):
         assert rows("card-open") == [{"n": 1}] and rows("card-resolved") == [{"n": 1}]
 
     def test_a_finding_with_no_fix_field_is_not_counted_as_fixable(self, secrets, monkeypatch):  # noqa: F811
@@ -142,8 +142,8 @@ class TestSearchesOnACollectedGrid:
         (row,) = rows("open-findings")
         assert (row["vuln"], row["digest"]) == ("CVE-2024-0001", DIGEST)
 
-    def test_the_image_page_shows_current_and_resolved_findings(self, rows):
-        assert {r["state"] for r in rows("image-findings", digest=DIGEST)} == {"current", "resolved"}
+    def test_the_image_page_shows_current_and_withdrawn_findings(self, rows):
+        assert {r["state"] for r in rows("image-findings", digest=DIGEST)} == {"current", "withdrawn"}
 
     def test_the_sbom_page_lists_the_packages_and_the_documents(self, rows):
         assert {r["package"] for r in rows("sbom-packages", digest=DIGEST)} == {"libx", "liby"}
