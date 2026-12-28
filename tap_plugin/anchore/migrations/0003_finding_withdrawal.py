@@ -8,7 +8,7 @@ class Migration(migrations.Migration):
         ("anchore", "0002_instance_name"),
     ]
 
-    operations = [
+    operations = [  # noqa: RUF012 (Django reads the class attribute)
         migrations.AddField(
             model_name="anchorefinding",
             name="withdrawal_reason",
