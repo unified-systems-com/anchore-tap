@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [
+    dependencies = [  # noqa: RUF012 (Django reads the class attribute)
         ("anchore", "0002_instance_name"),
     ]
 

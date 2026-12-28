@@ -162,7 +162,8 @@ class TestWritten:
         for slug in ("DETAILS_COMPLIANCE_FINDING__anchore", "CARRIES_COMPLIANCE_FINDING__compliance_core", "CONCERNS_COMPLIANCE_VULNERABILITY__compliance_core", neutral.FOUND_ON):
             assert len(edges(slug)) == 2, slug
 
-    def test_a_finding_no_longer_returned_withdraws_its_neutral_finding(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_a_finding_no_longer_returned_withdraws_its_neutral_finding(self, monkeypatch):
         """req-anchore-states-6: withdrawn, never resolved, so no consumer counts it as remediated."""
         instance = Instance()
         run_against(monkeypatch, instance)
@@ -183,7 +184,8 @@ class TestWritten:
 class TestStoredBeforeTheNeutralShape:
     """A finding the grid held before this plugin wrote neutral findings, resolving on its first run after."""
 
-    def test_it_gets_its_neutral_finding_withdrawn_with_the_carrier_and_the_vulnerability(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_it_gets_its_neutral_finding_withdrawn_with_the_carrier_and_the_vulnerability(self, monkeypatch):
         instance = Instance()
         run_against(monkeypatch, instance)
         # Put the grid back to how an older release left it: Anchore's findings, nothing neutral.
@@ -217,7 +219,8 @@ class TestStoredBeforeTheNeutralShape:
         carriers = [e.from_entity.entity_type for e in edges("CARRIES_COMPLIANCE_FINDING__compliance_core") if e.to_entity_id == finding.entity_id]
         assert carriers == ["computing_core__host"]
 
-    def test_a_withdrawn_finding_a_package_carries_gains_no_second_carrier(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_a_withdrawn_finding_a_package_carries_gains_no_second_carrier(self, monkeypatch):
         from tap_plugin.anchore.tests.test_collector_sbom_inventory import instance as with_inventory
 
         server = with_inventory()

@@ -143,7 +143,8 @@ class TestRecordsAsReturned:
         (observed,) = AnchoreRuntimeImage.objects.all()
         assert observed.record == server.inventory[0]
 
-    def test_a_withdrawn_finding_keeps_the_record_it_had(self, secrets, monkeypatch):
+    @pytest.mark.usefixtures("secrets")
+    def test_a_withdrawn_finding_keeps_the_record_it_had(self, monkeypatch):
         entry = vuln("CVE-2024-0001")
         server = Instance(vulns=[entry])
         run_against(monkeypatch, server)
