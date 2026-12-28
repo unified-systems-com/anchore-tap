@@ -42,7 +42,8 @@ _CARRIED = (
     "package_type", "package_path", "purl", "package_cpe", "package_cpe23", "matched_on_cpes",
 )
 CURRENT = "current"
-RESOLVED = "resolved"
+#: compliance_core's conventional reason: a read that would have returned the finding no longer did.
+NOT_RETURNED = "not_returned"
 
 
 #: An image digest as the image host's key holds it (computing_core: host type oci-digest).
@@ -447,7 +448,7 @@ def runtime_image_node(ref: str, scanner_key: str, item: Any, analyzed: list[str
     """Anchore's observation that an image was in use in a context (req-anchore-inventory, req-anchore-scope-12).
 
     The item must be identified (:func:`runtime_image_identified`) and carry a sha256 digest. A tag
-    or a time the response did not carry, or that the model cannot hold, is null (req-anchore-states-2).
+    or a time the response did not carry, or that the model cannot hold, is null (req-anchore-states-6).
     """
     tag = item.get("image_tag")
     fields: dict[str, Any] = {
@@ -547,6 +548,9 @@ def finding_fields(entry: dict[str, Any], scanner_key: str, target_key: str, run
         "target_key": target_key,
         "state": CURRENT,
         "last_seen_run_id": run_id,
+        # A finding reported again after it was withdrawn is current again, and says so (req-anchore-states-6).
+        "withdrawal_reason": None,
+        "withdrawn_at": None,
     }
     unidentifiable = False
     for key in _CARRIED:
@@ -590,14 +594,18 @@ def decompose_image(entries: list[Any], scanner_key: str, target_key: str, run_i
     return out
 
 
-def resolved_node(row: AnchoreFinding, run_id: str, ref: str) -> dict[str, Any]:
+def withdrawn_node(row: AnchoreFinding, ref: str, withdrawn_at: str) -> dict[str, Any]:
     """A previously current finding that a successful read of its image no longer reports.
 
-    Every field is re-sent as it was stored, because a write replaces the node; only the state and
-    the run that observed the absence change. The assertion is not deleted and not interpreted.
+    It is withdrawn, not resolved: Anchore did not report a fix, and an image digest does not change,
+    so the finding left the read because Anchore's data changed (req-anchore-states-6). Every field is
+    re-sent as it was stored, because a write replaces the node; only the state, the reason and the
+    time change. The assertion is not deleted and not interpreted.
     """
     fields = {name: getattr(row, name) for name in AnchoreFinding.FIELD_CRUD_SCHEMA}
-    fields["state"] = RESOLVED
+    fields["state"] = WITHDRAWN
+    fields["withdrawal_reason"] = NOT_RETURNED
+    fields["withdrawn_at"] = withdrawn_at
     fields["last_seen_run_id"] = row.last_seen_run_id
     return envelope(ref, AnchoreFinding, row.get_name(), fields)
 

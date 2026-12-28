@@ -36,6 +36,18 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to withdrawn findings (compliance_core 0.9.7)
+
+Up to 0.5.3 a finding that a successful read of its image no longer returned was marked `resolved`, and so was its
+neutral `compliance_finding`. Anchore reports no fix in that case: an image digest does not change, so the finding left
+the read because Anchore's vulnerability data changed. Every consumer that reports dispositions counted those findings
+as remediated (anchore-tap#131). They are now `withdrawn`, with `withdrawal_reason` `not_returned` and `withdrawn_at` the
+start of the run that saw them gone, and a finding Anchore reports again goes back to `current` (`open`). The run
+report's `resolved` count is now `withdrawn`, and the Vulnerabilities page's card reads "No longer reported".
+
+This release needs compliance_core 0.9.7 or later, the first with `withdrawal_reason` and `withdrawn_at`; upgrade it
+first. Findings an earlier version stored as `resolved` are left as they are; a reload clears them if the owner wants.
+
 ## Upgrading to the required vendor filter (run configuration version 5)
 
 Up to 0.5.2 the collector never told Anchore whether to include the vulnerabilities the distribution vendor will not

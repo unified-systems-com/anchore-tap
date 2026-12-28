@@ -135,12 +135,12 @@
           },
           "node": {
             "name": "anchore — card-resolved",
-            "description": "Findings Anchore reported earlier and no longer reports.",
+            "description": "Findings Anchore reported earlier and no longer reports. Not a fix: Anchore reported none.",
             "search_type": "gryphon",
             "root": "node",
             "definition": {
               "query": [
-                "MATCH (f:anchore__anchore_finding) WHERE f.data.state = \"resolved\"",
+                "MATCH (f:anchore__anchore_finding) WHERE f.data.state IN [\"withdrawn\", \"resolved\"]",
                 "RETURN COUNT(f) AS n"
               ]
             }
@@ -310,23 +310,24 @@
           "entity": {
             "entity_id": "01a1ec7d-dc47-7bb9-988b-a9bd5213482a",
             "entity_type": "panel",
-            "name": "Resolved",
+            "name": "No Longer Reported",
             "dimensions": {
               "tap.graph": "web"
             }
           },
           "node": {
-            "name": "Resolved",
+            "name": "No Longer Reported",
             "slug": "anchore-card-resolved",
-            "description": "Findings Anchore reported earlier and no longer reports.",
+            "description": "Findings Anchore reported earlier and no longer reports. Not a fix: Anchore reported none.",
             "view": "tap_web/panels/stat_card_panel.html",
             "config": {
               "value_field": "n",
               "value_formatter": "integer",
-              "tone": "good",
+              "tone": "neutral",
               "hide_header": true,
-              "title": "Resolved",
+              "title": "No longer reported",
               "tone_labels": {
+                "neutral": "",
                 "good": "",
                 "warn": "",
                 "bad": ""
@@ -1173,7 +1174,7 @@
           },
           "node": {
             "name": "anchore — image-findings",
-            "description": "Every finding on the selected image, current and resolved.",
+            "description": "Every finding on the selected image, current and no longer reported.",
             "search_type": "gryphon",
             "root": "node",
             "definition": {
@@ -1283,10 +1284,10 @@
           "node": {
             "name": "Findings",
             "slug": "anchore-h-image-findings",
-            "description": "Section heading: Every finding Anchore has reported on this image. Current means the latest read still reports it; resolved means an earlier read did and the latest does not. An image Anchore has not analyzed has no rows here because nothing was read, not because it is clean.",
+            "description": "Section heading: Every finding Anchore has reported on this image. Current means the latest read still reports it; withdrawn means an earlier read did and the latest does not, which is not a fix (resolved on rows written by earlier versions). An image Anchore has not analyzed has no rows here because nothing was read, not because it is clean.",
             "view": "tap_web/panels/text_panel.html",
             "config": {
-              "text": "Every finding Anchore has reported on this image. Current means the latest read still reports it; resolved means an earlier read did and the latest does not. An image Anchore has not analyzed has no rows here because nothing was read, not because it is clean.",
+              "text": "Every finding Anchore has reported on this image. Current means the latest read still reports it; withdrawn means an earlier read did and the latest does not, which is not a fix (resolved on rows written by earlier versions). An image Anchore has not analyzed has no rows here because nothing was read, not because it is clean.",
               "hide_header": false
             },
             "editor_view": "tap_web/panels/text_panel_editor.html"
@@ -1304,7 +1305,7 @@
           "node": {
             "name": "Findings On This Image",
             "slug": "anchore-image-findings",
-            "description": "Current and resolved findings.",
+            "description": "Current and no longer reported findings.",
             "view": "tap_web/panels/table_panel.html",
             "config": {
               "quick_filter": true,
@@ -1323,7 +1324,8 @@
                   "formatter_params": {
                     "tones": {
                       "current": "warn",
-                      "resolved": "good"
+                      "withdrawn": "neutral",
+                      "resolved": "neutral"
                     }
                   }
                 },
@@ -2471,7 +2473,7 @@
           "entity": {
             "entity_id": "01a1ec7d-dc7b-723f-9bac-3b0918fd5402",
             "entity_type": "edge",
-            "name": "Resolved USES_SEARCH card-resolved",
+            "name": "No Longer Reported USES_SEARCH card-resolved",
             "dimensions": {}
           },
           "edge": {

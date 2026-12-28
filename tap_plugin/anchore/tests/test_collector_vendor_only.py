@@ -101,15 +101,15 @@ class TestResolution:
         run_against(monkeypatch, server, configured(False))
         ctx = run_against(monkeypatch, server, configured(True))
         states = {vuln_id: f.state for (vuln_id, _), f in findings().items()}
-        assert states[WONT_FIX] == states["CVE-2024-0001"] != "resolved"
+        assert states[WONT_FIX] == states["CVE-2024-0001"] == "current"
         assert filter_line(ctx)["message_data"]["will_not_fix_unobserved"] == 1
 
-    def test_with_the_filter_off_a_will_not_fix_finding_that_is_gone_is_resolved(self, served, monkeypatch):
+    def test_with_the_filter_off_a_will_not_fix_finding_that_is_gone_is_withdrawn(self, served, monkeypatch):
         server = instance()
         run_against(monkeypatch, server, configured(False))
         server.vulns[DIGEST] = [vuln("CVE-2024-0001")]
         run_against(monkeypatch, server, configured(False))
-        assert {vuln_id: f.state for (vuln_id, _), f in findings().items()}[WONT_FIX] == "resolved"
+        assert {vuln_id: f.state for (vuln_id, _), f in findings().items()}[WONT_FIX] == "withdrawn"
 
 
 class TestTheSettingIsRequired:

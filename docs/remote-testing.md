@@ -152,7 +152,7 @@ Send back:
 - each scope's status, reason and message (account names replaced by `<redacted>`);
 - the diagnostic codes by level with their counts, as printed (codes only, such as `WRITES`,
   `IMAGE_NOT_READ`, `WRITE_REFUSED`, `SELFTEST_DIFFERENCE`, `VEX_ANNOTATIONS`);
-- the component counts line as printed (findings, resolved, images read and not read, SBOMs, running image
+- the component counts line as printed (findings, withdrawn, images read and not read, SBOMs, running image
   records, ECS links);
 - the run's start and finish times, as printed.
 
