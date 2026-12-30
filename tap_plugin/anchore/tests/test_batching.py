@@ -24,6 +24,11 @@ def edge(ref: str, **ends) -> dict:
     return {"entity": {"ref": ref, "entity_type": "edge", "name": "JOINS", "dimensions": {}}, "edge": {"edge_type": "JOINS", "properties": {}, **ends}}
 
 
+def none(row: dict) -> bool:
+    """No row closes anything: the plain split."""
+    return False
+
+
 def by_name(row: dict):
     return {"entity_type": "thing", "key": {"name": row["node"]["name"]}}
 
@@ -34,11 +39,11 @@ EDGES = [edge("e0", from_ref="n0", to_ref="n4"), edge("e1", from_ref="n1", to_ke
 
 class TestSplit:
     def test_a_run_that_fits_is_one_batch_untouched(self):
-        assert batching.split(NODES, EDGES, 8, by_name) == ([(NODES, EDGES)], None)
+        assert batching.plan(NODES, EDGES, 8, by_name, none) == ([(NODES, EDGES)], 1, None)
 
     def test_a_larger_run_is_nodes_first_then_edges_named_by_key(self):
-        batches, why = batching.split(NODES, EDGES, 2, by_name)
-        assert why is None
+        batches, closing_from, why = batching.plan(NODES, EDGES, 2, by_name, none)
+        assert why is None and closing_from == len(batches)
         assert [(len(n), len(e)) for n, e in batches] == [(2, 0), (2, 0), (1, 0), (0, 2), (0, 1)]
         assert [row for nodes, _ in batches for row in nodes] == NODES
         staged = [row for _, edges in batches for row in edges]
@@ -49,15 +54,36 @@ class TestSplit:
 
     def test_the_rows_passed_in_are_not_changed(self):
         before = [dict(row["edge"]) for row in EDGES]
-        batching.split(NODES, EDGES, 2, by_name)
+        batching.plan(NODES, EDGES, 2, by_name, none)
         assert [row["edge"] for row in EDGES] == before
 
     def test_a_node_whose_key_cannot_be_stated_keeps_the_run_whole_and_says_why(self):
-        batches, why = batching.split(NODES, EDGES, 2, lambda row: None if row["node"]["name"] == "name-3" else by_name(row))
+        batches, _closing_from, why = batching.plan(NODES, EDGES, 2, lambda row: None if row["node"]["name"] == "name-3" else by_name(row), none)
         assert batches == [(NODES, EDGES)] and "n3" in why
 
     def test_no_limit_is_one_batch(self):
-        assert batching.split(NODES, EDGES, 0, by_name) == ([(NODES, EDGES)], None)
+        assert batching.plan(NODES, EDGES, 0, by_name, none) == ([(NODES, EDGES)], 1, None)
+
+
+class TestPlan:
+    """The rows that close something by absence are the last batches of a split write (anchore-tap#105)."""
+
+    @staticmethod
+    def closes(row: dict) -> bool:
+        return row["node"]["name"] in ("name-1", "name-3")
+
+    def test_closing_nodes_follow_every_other_row_and_their_edges_follow_them(self):
+        batches, closing_from, why = batching.plan(NODES, EDGES, 2, by_name, self.closes)
+        assert why is None
+        # n0, n2, n4; then e0 (n0 to n4); then the closing n1, n3; then e1 and e2, each with an end on one of them.
+        assert [(len(n), len(e)) for n, e in batches] == [(2, 0), (1, 0), (0, 1), (2, 0), (0, 2)]
+        assert closing_from == 3
+        assert [row["node"]["name"] for nodes, _ in batches[closing_from:] for row in nodes] == ["name-1", "name-3"]
+        assert [row["entity"]["ref"] for _, edges in batches[:closing_from] for row in edges] == ["e0"]
+        assert [row["entity"]["ref"] for _, edges in batches[closing_from:] for row in edges] == ["e1", "e2"]
+
+    def test_a_write_that_fits_is_one_batch_with_its_closing_rows(self):
+        assert batching.plan(NODES, EDGES, 8, by_name, self.closes) == ([(NODES, EDGES)], 1, None)
 
 
 @pytest.mark.django_db  # the header names the grid's spine and type versions (build_header reads the catalog)
@@ -115,13 +141,13 @@ class TestARun:
     def test_every_staged_type_has_a_key_the_splitter_can_state(self, tmp_path, monkeypatch):
         """If a type the collector stages had no statable key, a large run could never be split."""
         seen = {}
-        real = batching.split
+        real = batching.plan
 
-        def spy(nodes, edges, max_rows, key_of):
+        def spy(nodes, edges, max_rows, key_of, closes):
             seen["unkeyed"] = sorted({n["entity"]["entity_type"] for n in nodes if key_of(n) is None})
-            return real(nodes, edges, max_rows, key_of)
+            return real(nodes, edges, max_rows, key_of, closes)
 
-        monkeypatch.setattr(batching, "split", spy)
+        monkeypatch.setattr(batching, "plan", spy)
         configure(tmp_path, monkeypatch, {"running_only": False})
         run_against(monkeypatch, Instance())
         assert seen["unkeyed"] == []

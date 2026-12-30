@@ -617,6 +617,22 @@ def withdrawn_node(row: AnchoreFinding, ref: str, withdrawn_at: str, reason: str
     return envelope(ref, AnchoreFinding, row.get_name(), fields)
 
 
+#: The run counter each closing row of this plugin's own types was counted under when it was staged.
+CLOSING_COUNTERS = {"anchore__anchore_finding": "withdrawn", "anchore__anchore_vex_annotation": "vex_withdrawn", "anchore__anchore_policy_evaluation": "policy_superseded"}
+
+
+def closes(node: dict[str, Any]) -> bool:
+    """Whether this row closes something by absence: a withdrawn finding or annotation, a superseded verdict, or the neutral finding leaving the open set.
+
+    A split write sends these last (``batching.plan``), so none lands unless everything the write
+    read has landed (anchore-tap#105).
+    """
+    fields = node.get("node", {})
+    if node.get("entity", {}).get("entity_type") == "compliance_core__compliance_finding":
+        return fields.get("status") == WITHDRAWN
+    return fields.get("state") in (WITHDRAWN, SUPERSEDED)
+
+
 def scanner_node(ref: str, instance_name: str, api_root: str, account: str, scanner_key: str, version: str | None) -> dict[str, Any]:
     fields = {"scanner_key": scanner_key, "instance_name": instance_name, "api_root": api_root, "account": account, "reported_version": version}
     return envelope(ref, AnchoreScanner, f"{instance_name} · {account}", fields)

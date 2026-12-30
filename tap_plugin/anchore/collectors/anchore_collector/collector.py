@@ -190,6 +190,8 @@ class _Scanner:
     withdrawn_target_not_returned: int = 0
     images_read: int = 0
     images_not_read: int = 0
+    #: Of the images not read, those whose write was refused after part of it had landed (anchore-tap#105).
+    images_partly_written: int = 0
     sboms: int = 0
     hosts_created: int = 0
     unlinked_images: int = 0
@@ -319,6 +321,35 @@ class _Shared:
         self.staged_hosts.update(scanner.staged_hosts)
         self.image_tags.update(scanner.image_tags)
         self.tag_edges |= scanner.tag_edges
+
+
+@dataclass(frozen=True)
+class _Written:
+    """How one write of the run ended (req-anchore-limits-9). True only when every batch of it landed.
+
+    A write over limits.max_batch_rows is several batches, sent in order until one is refused
+    (req-anchore-limits-7). ``batches`` of ``of`` landed. ``read_landed`` says every batch before the
+    closing rows landed, so what the write read is on the grid; ``closed`` of ``closing`` closing rows
+    of this plugin's own types then landed with it.
+    """
+
+    whole: bool
+    batches: int = 0
+    of: int = 0
+    read_landed: bool = False
+    closed: int = 0
+    closing: int = 0
+
+    def __bool__(self) -> bool:
+        return self.whole
+
+    @property
+    def partly(self) -> bool:
+        return not self.whole and self.batches > 0
+
+    @property
+    def landed_text(self) -> str:
+        return f"{self.batches} of {self.of} batch(es) landed"
 
 
 def _issue_summary(issue: Any) -> str:
@@ -526,6 +557,7 @@ class AnchoreCollector(CollectorBase):
         self._landed: dict[str, dict[str, Any]] = {}
         self._sent: set[str] = set()
         self._writes = 0
+        self._partly = 0
         self._batches = 0
         self._refused: list[str] = []
         self._max_rows = credential.settings.max_batch_rows
@@ -535,8 +567,9 @@ class AnchoreCollector(CollectorBase):
         except _ScannerSkipped as exc:
             self._report.error(_SITE_SCANNER_SKIPPED, "SCANNER_SKIPPED", str(exc), message_data={"credential": credential.qualified})
             # Each image written before the stop is a whole unit and stays (req-anchore-limits-9).
-            summary = "The scanner could not be read; nothing was written." if not self._writes else f"The scanner could not be read to the end; the {self._writes} write(s) made before it stopped stay, and nothing after them was written."
-            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN" if not self._writes else "RUN_STOPPED", summary)
+            # A write that partly landed left rows on the grid too, so it is counted here (anchore-tap#105).
+            summary = "The scanner could not be read; nothing was written." if not self._batches else f"The scanner could not be read to the end; the {self._writes} write(s) made before it stopped stay{f', with what landed of {self._partly} partly landed write(s)' if self._partly else ''}, and nothing after them was written."
+            self._report.error(_SITE_NOTHING_WRITTEN, "NOTHING_WRITTEN" if not self._batches else "RUN_STOPPED", summary)
             self._report.scope_done(account, "failed", reason="scanner_skipped", message=str(exc))
             self._report.set_summary(summary)
             raise AnchoreCollectorError(summary) from None
@@ -552,11 +585,11 @@ class AnchoreCollector(CollectorBase):
         written = [f"{credential.qualified}: {scanner.findings} finding(s), {scanner.withdrawn} withdrawn, {scanner.images_read} image(s) read, {scanner.images_not_read} not read, {scanner.sboms} SBOM(s) recorded, {scanner.runtime_images} running image record(s), {scanner.ecs_links} ECS container(s) linked"]
         missing = sorted(scopes.ALL - self._declared)
         self._report.info(_SITE_SCOPES, "SCOPE_DIMENSIONS", "Scope dimensions stamped: " + ", ".join(f"{count} node(s) with {key}" for key, count in self._stamped.items()) + (f". Not declared on this grid, so not stamped: {', '.join(missing)}." if missing else "."), message_data={"stamped": self._stamped, "not_declared": missing})
-        self._report.info(_SITE_BATCHES, "WRITES", f"The run was written as {self._writes} document(s), one per image read and one for the inventory and the run record, in {self._batches} batch(es) of at most {credential.settings.max_batch_rows} row(s); {len(self._refused)} write(s) refused.", message_data={"documents": self._writes, "batches": self._batches, "max_rows": credential.settings.max_batch_rows, "refused": len(self._refused)})
+        self._report.info(_SITE_BATCHES, "WRITES", f"The run was written as {self._writes} document(s), one per image read and one for the inventory and the run record, in {self._batches} batch(es) of at most {credential.settings.max_batch_rows} row(s); {len(self._refused)} write(s) refused, {self._partly} of them after part had landed.", message_data={"documents": self._writes, "batches": self._batches, "max_rows": credential.settings.max_batch_rows, "refused": len(self._refused), "partly_landed": self._partly})
         summary = "; ".join(written)
         self._report.info(_SITE_RUN_FINISHED, "RUN_FINISHED", summary)
         self._report.set_summary(summary)
-        for label in ("findings", "withdrawn", "withdrawn_not_running", "withdrawn_target_not_returned", "images_read", "images_not_read", "sboms", "runtime_images", "ecs_links"):
+        for label in ("findings", "withdrawn", "withdrawn_not_running", "withdrawn_target_not_returned", "images_read", "images_not_read", "images_partly_written", "sboms", "runtime_images", "ecs_links"):
             self._report.count(label, getattr(scanner, label))
         if self._shortfalls:
             # The first shortfall names the reason; the message lists each, in the order they happened.
@@ -604,45 +637,73 @@ class AnchoreCollector(CollectorBase):
         out.nodes.append(again)
         return again
 
-    def _flush(self, out: _Scanner, label: str, unit: str) -> bool:
-        """Write what is staged as one document now; whether it landed (req-anchore-limits-9).
+    def _flush(self, out: _Scanner, label: str, unit: str) -> _Written:
+        """Write what is staged as one write now; how it ended, true when all of it landed (req-anchore-limits-9).
 
         The rows staged since the last write are stamped with their scope dimensions, every edge end that
-        names an earlier write's node by ref is renamed by that node's natural key, and the document is
+        names an earlier write's node by ref is renamed by that node's natural key, and the write is
         split at limits.max_batch_rows. A refused write loses only its own unit: it is reported, the scope
         ends partial, and nothing it would have withdrawn is.
+
+        A split write is sent one batch at a time, in order, and stops at the first batch refused
+        (anchore-tap#105). Core applies every batch of one document that passes its checks, also after
+        an earlier one failed, so one document could land a later batch past a failed one. The closing
+        rows are the last batches (``batching.plan``), so none lands unless everything read has.
         """
         nodes, edges = out.nodes, out.edges
         out.nodes, out.edges = [], []
         if not nodes and not edges:
-            return True
+            return _Written(True)
         for key, count in scopes.stamp(nodes, edges, self._declared, store.spine_key, decompose.host_key).items():
             self._stamped[key] = self._stamped.get(key, 0) + count
         edges, unresolved = batching.carry(nodes, edges, self._landed)
         if unresolved:
-            return self._refuse(label, unit, f"it points at {len(unresolved)} record(s) no earlier write landed ({unresolved[0][:80]})")
-        batches, unsplit = batching.split(nodes, edges, self._max_rows, store.natural_key_of)
+            self._refuse(label, unit, f"it points at {len(unresolved)} record(s) no earlier write landed ({unresolved[0][:80]})")
+            return _Written(False)
+        batches, closing_from, unsplit = batching.plan(nodes, edges, self._max_rows, store.natural_key_of, decompose.closes)
         if unsplit is not None:
             self._report.warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The write for {label} held {len(nodes) + len(edges)} row(s) and was written as one batch, over the limit of {self._max_rows}: {unsplit}.")
         document = self._document(batches, label)
-        result = self._ctx.submit_grift(document, on_rejection="return")
-        if getattr(result, "errors", None):
-            # A split write can land some batches before one is refused (req-anchore-limits-7): the nodes of
-            # those batches are on the grid, so they are known as landed, and the report says how many landed.
-            imported = {str(batch.batch_entity_id) for batch in getattr(result, "imported_batches", [])}
-            landed = [part for part in document["batches"] if part["batch_entity"]["entity_id"] in imported]
-            for part in landed:
+        parts = document["batches"]
+        landed = 0
+        why = ""
+        for part in parts:
+            single: dict[str, Any] = {**document, "batches": [part]}
+            if len(parts) > 1:
+                single["metadata"] = build_header(single)
+            result = self._ctx.submit_grift(single, on_rejection="return")
+            errors = getattr(result, "errors", None)
+            # Core keeps an entry for a batch that failed while it ran, with ``landed`` false: only a batch
+            # core says landed is one, and only its nodes are known as sent.
+            took = not errors or any(str(batch.batch_entity_id) == part["batch_entity"]["entity_id"] and getattr(batch, "landed", False) for batch in getattr(result, "imported_batches", []))
+            if took:
+                landed += 1
+                self._batches += 1
                 self._landed_nodes(part["nodes"])
-            # The importer's own message can quote a refused value, so only its structural fields are reported.
-            why = f"{len(result.errors)} issue(s), first {_issue_summary(result.errors[0])}"
-            if landed:
-                self._batches += len(landed)
-                why = f"{len(landed)} of {len(batches)} batch(es) landed before the refusal; {why}"
-            return self._refuse(label, unit, why)
-        self._writes += 1
-        self._batches += len(batches)
-        self._landed_nodes(nodes)
-        return True
+            if errors:
+                # The importer's own message can quote a refused value, so only its structural fields are reported.
+                why = f"{len(errors)} issue(s), first {_issue_summary(errors[0])}"
+                break
+        if landed == len(parts) and not why:
+            self._writes += 1
+            return _Written(True, landed, len(parts), True)
+        if not landed:
+            self._refuse(label, unit, why)
+            return _Written(False, 0, len(parts))
+        # Part of the write is on the grid: the run says which part, and counts only the closing rows that landed.
+        staged = [node for node in nodes if node["entity"]["entity_type"] in decompose.CLOSING_COUNTERS and decompose.closes(node)]
+        sent = {id(node) for part in parts[:landed] for node in part["nodes"]}
+        for node in nodes:
+            counter = {**decompose.CLOSING_COUNTERS, neutral.FINDING_TYPE: "neutral_findings"}.get(node["entity"]["entity_type"])
+            if counter is not None and decompose.closes(node) and id(node) not in sent:
+                setattr(out, counter, getattr(out, counter) - 1)
+        done = _Written(False, landed, len(parts), landed >= closing_from, sum(1 for node in staged if id(node) in sent), len(staged))
+        rows: Counter[str] = Counter(node["entity"]["entity_type"] for part in parts[:landed] for node in part["nodes"])
+        self._partly += 1
+        self._refused.append(unit)
+        closing = f"{done.closed} of {done.closing} closing row(s) (withdrawals and supersessions) landed" if done.read_landed else "no withdrawal or supersession landed"
+        self._shortfall(_SITE_WRITE_REFUSED, "WRITE_PARTLY_LANDED", f"The write for {label} was refused partway ({why}): {done.landed_text} and stay on the grid; {closing}. The rest was not written.", message_data={"unit": unit, "reason": why, "batches_landed": landed, "batches": len(parts), "read_landed": done.read_landed, "closing_landed": done.closed, "closing": done.closing, "nodes_landed": dict(sorted(rows.items())), "edges_landed": sum(len(part["edges"]) for part in parts[:landed])})
+        return done
 
     def _landed_nodes(self, nodes: list[dict[str, Any]]) -> None:
         for node in nodes:
@@ -654,7 +715,7 @@ class AnchoreCollector(CollectorBase):
 
     def _refuse(self, label: str, unit: str, why: str) -> bool:
         self._refused.append(unit)
-        self._shortfall(_SITE_WRITE_REFUSED, "WRITE_REFUSED", f"The write for {label} was refused ({why}); what it held was not written, apart from any batch the reason says landed, and it is counted as not read.", message_data={"unit": unit, "reason": why})
+        self._shortfall(_SITE_WRITE_REFUSED, "WRITE_REFUSED", f"The write for {label} was refused ({why}); nothing it held was written, and it is counted as not read.", message_data={"unit": unit, "reason": why})
         return False
 
     def _shortfall(self, site: str, message_code: str, message: str, *, message_data: dict[str, Any] | None = None) -> None:
@@ -728,12 +789,13 @@ class AnchoreCollector(CollectorBase):
 
         # The running inventory is its own write: it links to image hosts the image writes landed, and a
         # refusal of it must not take the run record with it (req-anchore-limits-9).
-        if not self._flush(out, "running inventory", "inventory") and self._inventory_held is not None:
-            # The inventory did not land: its counts are taken back and its reads are listed as not read.
+        done = self._flush(out, "running inventory", "inventory")
+        if not done and self._inventory_held is not None:
+            # The inventory did not land whole: its counts are taken back and its reads are listed as not read.
             held, scopes_read = self._inventory_held
             self._restore(out, held)
             read[:] = [scope for scope in read if scope not in set(scopes_read)]
-            not_read.append({"scope": "inventory", "reason": "read, but its write was refused; the running records were left as they were"})
+            not_read.append({"scope": "inventory", "reason": f"read, but its write was refused partway: {done.landed_text} and stay on the grid, the rest of the running records were left as they were; it is counted as not read" if done.partly else "read, but its write was refused; the running records were left as they were"})
         finished = datetime.now(UTC)
         scanner_ref, run_ref = f"{tag}:scanner", f"{tag}:run"
         out.nodes.insert(0, decompose.scanner_node(scanner_ref, credential.instance_name, canonical_root(credential.base_url), credential.account, credential.scanner_key, probe.reported_version))
@@ -800,12 +862,17 @@ class AnchoreCollector(CollectorBase):
             # and the shared records it was first to name, land before the next image is read.
             held, read_before = self._snapshot(out), len(read)
             self._image(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, settings, deadline, chosen[digest], index, digest, tally, started)
-            if not self._flush(out, f"image {index + 1} of {len(plan.digests)}", f"image:{digest}"):
-                # What the image read did not land, so the run record lists it as not read, not as read.
+            done = self._flush(out, f"image {index + 1} of {len(plan.digests)}", f"image:{digest}")
+            if not done and done.read_landed:
+                # What the image read is on the grid, so it counts as read; some of what it closed is not (anchore-tap#105).
+                not_read.append({"scope": f"resolution:{digest}", "reason": f"read and written, but the write was refused partway through what it closed: {done.closed} of {done.closing} withdrawal(s) and supersession(s) were written and the rest were left as they were"})
+            elif not done:
+                # What the image read did not all land, so the run record lists it as not read, not as read.
                 self._restore(out, held)
                 del read[read_before:]
                 out.images_not_read += 1
-                not_read.append({"scope": f"image:{digest}", "reason": "read, but its write was refused; its findings were left as they were"})
+                out.images_partly_written += done.partly
+                not_read.append({"scope": f"image:{digest}", "reason": f"read, but its write was refused partway: {done.landed_text} and stay on the grid, the rest was not written, and nothing of it was withdrawn; it is counted as not read" if done.partly else "read, but its write was refused; its findings were left as they were"})
         self._withdraw_absent(client, credential, extract, by_id, run_id, out, not_read, tag, shared, started, deadline, chosen, plan, running, inventory_read)
         # Everything after this point is the running inventory's write; held so a refusal of it can be undone.
         self._inventory_held = (self._snapshot(out), inventory_read)
@@ -1008,11 +1075,18 @@ class AnchoreCollector(CollectorBase):
             out.nodes.append(gone)
             self._vulnerabilities(out, [gone], shared)
             self._neutral(out, [gone], digest, {}, shared)
-        if not self._flush(out, f"withdrawal of image {digest}", f"withdrawal:{digest}"):
+        # Counted as staged; a write refused partway takes back the ones that did not land.
+        before = out.withdrawn
+        out.withdrawn += len(rows)
+        done = self._flush(out, f"withdrawal of image {digest}", f"withdrawal:{digest}")
+        if not done and done.read_landed:
+            count = out.withdrawn - before
+            not_read.append({"scope": f"withdrawal:{digest}", "reason": f"its findings were to be withdrawn ({reason}), but the write was refused partway: {count} of {len(rows)} were withdrawn and the rest were left as they were"})
+            return count
+        if not done:
             self._restore(out, held)
             not_read.append({"scope": f"withdrawal:{digest}", "reason": f"its findings were to be withdrawn ({reason}), but the write was refused; they were left as they were"})
             return 0
-        out.withdrawn += len(rows)
         return len(rows)
 
     def _image(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, settings: Any, deadline: float | None, image: dict[str, Any], index: int, digest: str, tally: _Tally, started: datetime) -> None:

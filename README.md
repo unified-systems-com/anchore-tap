@@ -286,7 +286,9 @@ the inventory, a Kubernetes or ECS list, a policy evaluation, a VEX or ancestor 
 the scope's reason and message name which; core then marks the run's lifecycle batch failed, while what was read
 stays written. `failed` means the scanner was skipped, or core refused the account: stopped before its first write, nothing was
 written; stopped partway, the images written before the stop stay, and the report says how many (`RUN_STOPPED`).
-A write the grid refuses loses only its own image (`WRITE_REFUSED`, scope `partial`). With no envelope
+A write the grid refuses loses only its own image (`WRITE_REFUSED`, scope `partial`). A write over
+`limits.max_batch_rows` that is refused partway is reported as `WRITE_PARTLY_LANDED`, naming what landed; nothing
+it would have withdrawn is withdrawn unless everything it read landed. With no envelope
 loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), which is the intended refusal.
 
 ## Standing it up

@@ -152,30 +152,142 @@ class TestARefusalIsUndone:
         collector._restore(out, held)
         assert out.staged_hosts["d"]["node"] is node and out.staged_hosts["d"]["has"] == set()
 
-    def test_a_split_write_that_partly_lands_says_so_and_keeps_what_landed(self, tmp_path, monkeypatch):
-        """The first batch of the image's write lands, the rest is refused: its nodes are known as landed."""
+
+SBOM = {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79", "version": 1, "metadata": {"timestamp": "2026-11-03T10:00:00Z"}, "components": [{"type": "library", "name": f"lib{i}", "version": "1.0", "purl": f"pkg:deb/debian/lib{i}@1.0"} for i in range(120)]}
+
+
+def large(vulns) -> Instance:
+    """One image whose write is over a 100-row batch limit, so it is split."""
+    server = Instance(vulns=vulns)
+    server.sboms[(DIGEST, "cyclonedx-json")] = SBOM
+    return server
+
+
+def closing(part) -> bool:
+    return any(node["node"].get("state") == "withdrawn" for node in part["nodes"])
+
+
+def refuse_when(monkeypatch, refuses) -> list[dict]:
+    """Record each batch sent, in order; answer the ones ``refuses(sent so far, this batch)`` picks as refused."""
+    sent: list[dict] = []
+    real = CollectionContext.submit_grift
+
+    def spy(self, document, **kwargs):
+        (part,) = document["batches"] if len(document["batches"]) == 1 else (None,)
+        assert part is not None, "a split write is sent one batch at a time"
+        sent.append(part)
+        if refuses(sent, part):
+            return SimpleNamespace(errors=[{"code": "test_refusal", "message": "leak-canary"}], imported_batches=[], skipped_batches=[])
+        return real(self, document, **kwargs)
+
+    monkeypatch.setattr(CollectionContext, "submit_grift", spy)
+    return sent
+
+
+def image_parts(sent) -> list[dict]:
+    return [part for part in sent if "image 1 of 1" in part["batch_node"]["name"]]
+
+
+@pytest.mark.django_db
+class TestASplitWriteThatPartlyLands:
+    """anchore-tap#105: the run says what landed, and nothing is withdrawn unless everything read landed."""
+
+    def test_it_stops_at_the_first_refusal_and_says_what_landed(self, tmp_path, monkeypatch):
         configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
-        server = Instance(vulns=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")])
-        components = [{"type": "library", "name": f"lib{i}", "version": "1.0", "purl": f"pkg:deb/debian/lib{i}@1.0"} for i in range(120)]
-        server.sboms[(DIGEST, "cyclonedx-json")] = {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79", "version": 1, "metadata": {"timestamp": "2026-11-03T10:00:00Z"}, "components": components}
+        sent = refuse_when(monkeypatch, lambda sent, part: len(sent) == 2)
+        ctx = run_against(monkeypatch, large([vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")]))
+        parts = image_parts(sent)
+        assert len(parts) == 2 and parts[0]["batch_node"]["description_json"]["data"]["parts"] >= 3, "no batch after the refused one was sent"
+        assert not [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
+        (partly,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_PARTLY_LANDED"]
+        data = partly["message_data"]
+        assert (data["unit"], data["batches_landed"], data["read_landed"], data["closing_landed"]) == (f"image:{DIGEST}", 1, False, 0)
+        assert sum(data["nodes_landed"].values()) == len(parts[0]["nodes"]) and data["edges_landed"] == 0
+        assert "leak-canary" not in str(ctx.report.entries("warn"))
+        (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "WRITES"]
+        assert (told["message_data"]["batches"], told["message_data"]["partly_landed"], told["message_data"]["refused"]) == (2, 1, 1), "the batch that landed and the run record's"
+        run = AnchoreScanRun.objects.get()
+        assert f"image:{DIGEST}" not in run.scopes_read
+        assert any(entry["scope"] == f"image:{DIGEST}" and "refused partway: 1 of" in entry["reason"] for entry in run.scopes_not_read)
+
+    def test_a_refusal_in_what_was_read_withdraws_nothing(self, tmp_path, monkeypatch):
+        """Every batch but one would have landed, the closing rows among them: none is sent after the refusal."""
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
+        run_against(monkeypatch, Instance(vulns=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0"), vuln("CVE-2024-0002")]))
+        sent = refuse_when(monkeypatch, lambda sent, part: len(image_parts(sent)) == 2)
+        run_against(monkeypatch, large([vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")]))
+        assert not any(closing(part) for part in sent)
+        assert findings()[("CVE-2024-0002", DIGEST)].state == "current"
+
+    def test_a_refusal_of_the_closing_rows_leaves_the_image_read_and_the_finding_open(self, tmp_path, monkeypatch):
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
+        run_against(monkeypatch, Instance(vulns=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0"), vuln("CVE-2024-0002")]))
+        sent = refuse_when(monkeypatch, lambda sent, part: closing(part))
+        ctx = run_against(monkeypatch, large([vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")]))
+        parts = image_parts(sent)
+        assert closing(parts[-1]) and not any(closing(part) for part in parts[:-1]), "the closing rows follow every row the image read"
+        assert findings()[("CVE-2024-0002", DIGEST)].state == "current"
+        (partly,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_PARTLY_LANDED"]
+        assert (partly["message_data"]["read_landed"], partly["message_data"]["closing_landed"], partly["message_data"]["closing"]) == (True, 0, 1)
+        run = AnchoreScanRun.objects.order_by("-started_at").first()
+        assert f"image:{DIGEST}" in run.scopes_read, "what the image read is on the grid"
+        assert any(entry["scope"] == f"resolution:{DIGEST}" and "0 of 1" in entry["reason"] for entry in run.scopes_not_read)
+        assert "0 withdrawn, 1 image(s) read, 0 not read" in ctx.report.summary
+
+    def test_a_closing_row_that_landed_before_a_later_refusal_is_reported_as_landed(self, tmp_path, monkeypatch):
+        """The issue's case: the withdrawal lands and a later batch of the same write is refused."""
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
+        run_against(monkeypatch, Instance(vulns=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0"), vuln("CVE-2024-0002")]))
+        sent = refuse_when(monkeypatch, lambda sent, part: len(sent) > 1 and closing(sent[-2]))
+        ctx = run_against(monkeypatch, large([vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")]))
+        assert not image_parts(sent)[-1]["nodes"], "the refused batch is the edges on the closing rows"
+        assert findings()[("CVE-2024-0002", DIGEST)].state == "withdrawn"
+        (partly,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_PARTLY_LANDED"]
+        assert (partly["message_data"]["closing_landed"], partly["message_data"]["closing"]) == (1, 1)
+        run = AnchoreScanRun.objects.order_by("-started_at").first()
+        assert f"image:{DIGEST}" in run.scopes_read
+        assert "1 withdrawn, 1 image(s) read, 0 not read" in ctx.report.summary
+
+    def test_a_batch_core_says_did_not_land_is_not_counted_as_landed(self, tmp_path, monkeypatch):
+        """Core keeps an entry for a batch that failed while it ran, with landed false."""
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
         real = CollectionContext.submit_grift
         calls: list[int] = []
 
-        def first_batch_only(self, document, **kwargs):
-            calls.append(len(document["batches"]))
+        def failed_while_running(self, document, **kwargs):
+            calls.append(1)
             if len(calls) == 1:
-                landed = real(self, {**document, "batches": document["batches"][:1]}, **kwargs)
-                return SimpleNamespace(errors=[{"code": "test_refusal", "message": "secret-canary"}], imported_batches=landed.imported_batches, skipped_batches=[])
+                entry = SimpleNamespace(batch_entity_id=document["batches"][0]["batch_entity"]["entity_id"], landed=False)
+                return SimpleNamespace(errors=[{"code": "test_refusal"}], imported_batches=[entry], skipped_batches=[])
             return real(self, document, **kwargs)
 
-        monkeypatch.setattr(CollectionContext, "submit_grift", first_batch_only)
-        ctx = run_against(monkeypatch, server)
-        assert calls[0] >= 3, "the image's write was split"
-        (refused,) = [m for m in ctx.report.entries("warn") if m["message_code"] == "WRITE_REFUSED"]
-        assert refused["message_data"]["reason"].startswith(f"1 of {calls[0]} batch(es) landed")
+        monkeypatch.setattr(CollectionContext, "submit_grift", failed_while_running)
+        ctx = run_against(monkeypatch, large([vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")]))
+        assert [m["message_code"] for m in ctx.report.entries("warn") if m["message_code"].startswith("WRITE_")] == ["WRITE_REFUSED"]
         (told,) = [m for m in ctx.report.entries("info") if m["message_code"] == "WRITES"]
-        assert told["message_data"]["batches"] == 2, "the batch that landed and the run record's"
-        assert AnchoreScanRun.objects.count() == 1, "the closing write lands"
+        assert told["message_data"]["batches"] == 1, "the run record's only"
+
+    def test_a_stop_after_a_partly_landed_write_is_not_nothing_written(self, tmp_path, monkeypatch):
+        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollectorError
+
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
+        server = two_images(first=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")])
+        server.sboms[(DIGEST, "cyclonedx-json")] = SBOM
+        server.transport.routes[f"/images/{OTHER}/vuln/all"] = lambda r: response(200, b"not json")
+        refuse_when(monkeypatch, lambda sent, part: len(sent) == 2)
+        with pytest.raises(AnchoreCollectorError, match="0 write.*1 partly landed write"):
+            run_against(monkeypatch, server)
+
+    def test_a_refused_inventory_write_leaves_the_image_scopes_as_read(self, tmp_path, monkeypatch):
+        """Only the inventory's own reads leave scopes_read; an image's scopes stay (round 5 of the PR 104 review)."""
+        configure(tmp_path, monkeypatch, {"running_only": False})
+        watch_writes(monkeypatch, refuse={3})
+        server = two_images()
+        server.inventory = [item("prod/default", DIGEST)]
+        run_against(monkeypatch, server)
+        run = AnchoreScanRun.objects.get()
+        assert {"source:images", f"image:{DIGEST}", f"image:{OTHER}"} <= set(run.scopes_read)
+        assert "source:inventories" not in run.scopes_read
 
 
 @pytest.mark.django_db
