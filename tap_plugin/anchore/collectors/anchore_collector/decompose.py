@@ -41,6 +41,26 @@ _CARRIED = (
     "feed_group", "detected_at", "inherited_from_base", "package", "package_name", "package_version",
     "package_type", "package_path", "purl", "package_cpe", "package_cpe23", "matched_on_cpes",
 )
+def _kev_from_nvd(nvd_data: Any) -> bool | None:
+    """The known-exploited flag from the entry's ``nvd_data``: true if any entry says so, false if one says false and none true, None if none says.
+
+    Entries can disagree. The flag says the vulnerability is on a known-exploited list, so one entry
+    saying true is that statement, and an entry saying false is a source that does not list it.
+    """
+    flags = [e.get("is_kev") for e in nvd_data or [] if isinstance(e, dict) and isinstance(e.get("is_kev"), bool)] if isinstance(nvd_data, list) else []
+    return any(flags) if flags else None
+
+
+def _epss_from_nvd(nvd_data: Any) -> list[Any] | None:
+    """Every ``nvd_data`` entry's ``epss`` object, in order, none chosen over another; None if no entry carries one."""
+    scores = [e["epss"] for e in nvd_data or [] if isinstance(e, dict) and isinstance(e.get("epss"), dict)] if isinstance(nvd_data, list) else []
+    return scores or None
+
+
+#: Fields an instance may fill only inside each ``nvd_data`` entry (anchore-tap#136): read from there when the entry's top level does not carry them.
+_FROM_NVD: dict[str, Any] = {"is_kev": _kev_from_nvd, "epss": _epss_from_nvd}
+
+
 CURRENT = "current"
 #: compliance_core's conventional reason: a read that would have returned the finding no longer did.
 NOT_RETURNED = "not_returned"
@@ -558,7 +578,10 @@ def finding_fields(entry: dict[str, Any], scanner_key: str, target_key: str, run
     }
     unidentifiable = False
     for key in _CARRIED:
-        value, why = _fit(AnchoreFinding, key, entry.get(key), AnchoreFinding.FIELD_CRUD_SCHEMA[key])
+        carried = entry.get(key)
+        if carried is None and key in _FROM_NVD:
+            carried = _FROM_NVD[key](entry.get("nvd_data"))
+        value, why = _fit(AnchoreFinding, key, carried, AnchoreFinding.FIELD_CRUD_SCHEMA[key])
         # A package value the model cannot hold is part of the finding's identity: storing the entry
         # with it nulled would make two different packages one assertion, so the entry is not stored.
         part_of_identity = why is not None and key in ("package", "package_path")

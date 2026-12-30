@@ -91,6 +91,8 @@
         "vulnerabilities[].is_kev",
         "vulnerabilities[].epss",
         "vulnerabilities[].nvd_data",
+        "vulnerabilities[].nvd_data[].is_kev",
+        "vulnerabilities[].nvd_data[].epss",
         "vulnerabilities[].vendor_data",
         "vulnerabilities[].package",
         "vulnerabilities[].package_path",
