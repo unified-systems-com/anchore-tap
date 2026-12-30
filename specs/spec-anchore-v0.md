@@ -62,6 +62,7 @@ Six consequences shape v0:
 | req-anchore-contract-extract | [Contract Extract And Offline Tests](#contract-extract-and-offline-tests) | Proposed | A script-generated extract of the consumed paths and schemas, and tests against it with no network |
 | req-anchore-drift-ci | [Scheduled Drift Check](#scheduled-drift-check) | Proposed | A scheduled workflow compares the vendor's public file with the extract and fails on drift in what we consume |
 | req-anchore-states | [Three States And Resolution](#three-states-and-resolution) | Proposed | Not read is never clean; null is unobserved; a run withdraws only what it read, and absence from a read is withdrawn, not resolved |
+| req-anchore-withdrawal | [Withdrawal When An Image Stops Running Or Leaves Anchore](#withdrawal-when-an-image-stops-running-or-leaves-anchore) | Implemented | With the run's reconcile authority, the findings of an image that stopped running (`not_running`) or that Anchore no longer holds (`target_not_returned`) are withdrawn; without it, and whenever the evidence is missing, nothing is |
 | req-anchore-scope-walk | [The Scope Walk](#the-scope-walk) | Proposed | Images, sources and application versions walked with GET calls; what is read at each |
 | req-anchore-scope | [Collection Scope](#collection-scope) | In Development | Settings that narrow the image walk to what Anchore's inventory reports as running, by AWS account, context prefix and repository prefix, and say which runtime records become nodes; the operator must state running-only or everything; out of scope is never clean |
 | req-anchore-findings | [Findings And Vulnerabilities](#findings-and-vulnerabilities) | In Development | Anchore-owned scanner, scan-run and finding nodes holding Anchore's fields as returned, keyed by what they assert and linked to the shared vulnerability |
@@ -183,7 +184,9 @@ The collector reports a run only through the context core hands to `run(self, ct
 
 Other warnings are about the data, not the read (a repeated or unidentified image-list entry, a value the model cannot hold, a stale feed, plain http), so they leave the scope `complete` (`req-tap-cares-run-conclusion-6`). An image Anchore has not finished analyzing, or one outside the configured scope, was not asked for, so it is not a shortfall either. The scan run's `scopes_read` and `scopes_not_read` keep the per-image record, as before.
 
-**Counts.** The report's component counts are `findings`, `withdrawn`, `images_read`, `images_not_read`, `sboms`, `runtime_images` and `ecs_links`, the same figures as the summary line.
+**Withdrawals.** Every run says what the withdrawal step did (`req-anchore-withdrawal`): `WITHDRAWALS`, with the findings and images withdrawn per reason, the probes spent, the images not probed for budget, the inconclusive probes and the images with no record of their tags; or `WITHDRAWALS_HELD`, with the reason the step withdrew nothing (reconcile authority off, identity drift, the time limit). Both are information: they do not change how the scope ends.
+
+**Counts.** The report's component counts are `findings`, `withdrawn`, `withdrawn_not_running`, `withdrawn_target_not_returned`, `images_read`, `images_not_read`, `sboms`, `runtime_images` and `ecs_links`, the same figures as the summary line.
 
 The plugin registers no report extension.
 
@@ -413,10 +416,46 @@ A scope the instance does not offer, a call that failed after its retries, an im
 | --- | --- | --- | --- | --- |
 | req-anchore-states-1 | Not Read Is Not Clean | Proposed | A scope or image not read in a run withdraws no finding and is listed as not read on the run. | |
 | req-anchore-states-2 | Null Is Unobserved | Proposed | A field the response did not carry is `null`, never `""`, `0` or `false`. | |
-| req-anchore-states-3 | Resolve Only What Was Read | Proposed | A finding is withdrawn only when its target was read successfully by the same scanner and that scanner no longer reports it. | |
+| req-anchore-states-3 | Resolve Only What Was Read | Proposed | A finding is withdrawn only when its target was read successfully by the same scanner and that scanner no longer reports it. The two exceptions are a run with reconcile authority withdrawing the findings of an image that stopped running or that Anchore no longer holds, each on its own evidence (`req-anchore-withdrawal`). | |
 | req-anchore-states-4 | Unanalysed Image Has No Verdict | Proposed | An image in Anchore's inventory with no analysis results is recorded as having no verdict, not as clean. | Anchore's ECS page states such images "never gain vulnerability or policy results". |
 | req-anchore-states-5 | Withdrawn, Not Deleted | Proposed | An Anchore-specific node that is an assertion or a structure (an annotation, an application, version or asset) and that a successful read of its scope no longer reports is marked `withdrawn` with the run that saw it gone, never deleted; a scope not read leaves its nodes `current` as they were. A consumer must not treat a withdrawn node as asserted. Runtime-observation nodes (`anchore_runtime_image`) are the exception and are never withdrawn: their absence can be expiry or an agent outage, so they carry `last_seen` only (`req-anchore-inventory-3`). | Absence is evidence only for the scope that was read. |
 | req-anchore-states-6 | Absence Is Withdrawn, Not Resolved | Implemented | A finding absent from a successful read of its image is written `withdrawn`, `withdrawal_reason` `not_returned`, `withdrawn_at` the run's start, and its neutral finding `withdrawn` with the same reason and time; never `resolved`. A withdrawn finding reported again is `current` (neutral `open`) with its reason and time cleared. The guards are unchanged: a read with an entry that could not be stored, a run with identity drift, and a will-not-fix finding under `vendor_only` true withdraw nothing. | `tests/test_collector_run.py::TestLaterRuns::test_a_finding_a_successful_read_no_longer_reports_is_withdrawn_not_deleted`, `::test_a_withdrawn_finding_reported_again_is_current_again`; `tests/test_collector_neutral.py::TestWritten::test_a_finding_no_longer_returned_withdraws_its_neutral_finding`; `tests/test_collector_vendor_only.py`. compliance_core 0.9.7 or later. |
+
+### Withdrawal When An Image Stops Running Or Leaves Anchore
+----
+RID: `req-anchore-withdrawal`
+
+Status: `Implemented`
+
+A finding stays `current` until something says otherwise. Until this requirement the only thing that could was a successful read of the finding's own image (`req-anchore-states-6`). So the findings of an image that was scaled to zero, or deleted from Anchore, stayed `current` for ever: nothing read that image again. This requirement adds the two cases, each on its own evidence, and both only for a run that core says may retire.
+
+#### Implementation
+
+**The gate.** Both reasons run only when the run has reconcile authority, which core decides from the collector's switch and the run configuration's `reconcile_authority` and hands the run through its context (`req-tap-cares-runconfig-reconcile`). The collector reads `ctx.reconcile_authority` and `ctx.reconcile_budget` and nothing else: it never reads either switch from a node and never names the run's stamp. With authority off the run withdraws nothing for either reason, probes nothing, and says so (`WITHDRAWALS_HELD`). `not_returned` (`req-anchore-states-6`) is not gated: it rests on a read of the image itself and is unchanged.
+
+**`not_running`.** With `scope.running_only` true, after the images are read: a listed image that holds current findings, is in this configuration's repositories (`req-anchore-scope-8`), and is not in the run's running selection has those findings withdrawn, `withdrawal_reason` `not_running`, `withdrawn_at` the run's start. Nothing is probed and no budget is spent: the inventory the run read is the evidence. A later run that selects the image as running reads it, and its findings are `current` again, by the write every image read already makes. With `running_only` false this reason is not considered.
+
+*The accepted flip on a shared scanner.* Findings are keyed by the scanner (instance and account), not by the run configuration. If a running-only configuration and a whole-estate configuration read the same scanner with overlapping repositories, an image that is not running is withdrawn by the first and made current again by the second, on every pair of runs. That is accepted: each write is true to what its run observed, the history holds both, and the remedy is the operator's, by giving the two configurations repositories that do not overlap or by leaving `reconcile_authority` off on one.
+
+**`target_not_returned`.** For an image that holds current findings and that the image list no longer returns, where the image is in this configuration's scope (below): one `GET /images/{image_digest}`. A 404 withdraws its findings, `withdrawal_reason` `target_not_returned`. Any other outcome changes nothing and is counted as inconclusive: a 200 (Anchore holds it, whichever digest the record names), 401, 403, 429, any other status, no response, or a body the committed contract does not describe. The verdict is derived by core's probe table (`tap_grid.falsifiers.classify`). Each probe spends one unit of `ctx.reconcile_budget`; when the budget is spent, probing stops and each remaining image is counted as not probed for budget. A budget of 0 probes nothing. The plugin sets no default and no cap of its own. If the instance does not offer the read (the self-test, `req-anchore-selftest-3`), nothing is probed. This applies with `running_only` true or false.
+
+**Withdraw nothing when.** Neither reason withdraws anything in a run that drifted identity (`req-anchore-connection-7`) or reached its time limit (`req-anchore-limits-4`); a run that is stopped or fails before this step never reaches it. `not_running` also withdraws nothing when the runtime inventory was not read, when the ECS container list was not read, and when the inventory was read but the running selection is empty. An empty selection is unknown, not none: it is what an inventory agent that stopped reporting looks like once its records pass the freshness window, and the run says so. A withdrawal is one write per image (`req-anchore-limits-9`); if it is refused the findings stay as they were and the image is listed under `withdrawal:<digest>` in `scopes_not_read`.
+
+**Scope of a held image.** A configuration never withdraws outside its own scope. For a listed image the test is the repository filter against the image as listed. For an image that left the list it is the same filter against the tags on the stored `anchore_image` record (`req-anchore-image`). An image with no stored record cannot be placed, so it is counted and left alone.
+
+**What a run says.** One `WITHDRAWALS` line per run (`req-anchore-run-report`). Each image that left the list and was not withdrawn is listed in `scopes_not_read` under `image:<digest>` with why: out of scope or authority off (the unchanged text), no record of its tags, not probed for budget or time, or the probe's verdict.
+
+**Dependencies.** `compliance_core`'s withdrawal reason is an open list (`req-compliance-core-finding-status-4`); `target_not_returned` is one of its conventional values and `not_running` is this plugin's own. No `compliance_core` change is needed.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | --- | --- | --- |
+| req-anchore-withdrawal-1 | Gated On The Run's Authority | Implemented | Without `ctx.reconcile_authority` a run withdraws nothing as `not_running` or `target_not_returned`, makes no probe, and reports `WITHDRAWALS_HELD` with the reason. `not_returned` is not gated. | `tests/test_collector_withdrawal.py`. |
+| req-anchore-withdrawal-2 | Not Running | Implemented | With `running_only` true and authority, the current findings of a listed image in the configuration's repositories that the running selection leaves out are withdrawn, reason `not_running`, with no probe and no budget spent; a later run that reads the image running makes them `current` again. | |
+| req-anchore-withdrawal-3 | No Longer Held By Anchore | Implemented | With authority, an in-scope image that left the image list is read once; only a 404 withdraws its findings, reason `target_not_returned`. Each probe spends one unit of the run's reconcile budget, probing stops when it is spent, and 0 probes nothing. Every other answer changes nothing and is counted. | `tests/test_image_probe.py` runs core's four falsifier cases. |
+| req-anchore-withdrawal-4 | Missing Evidence Withdraws Nothing | Implemented | Identity drift and the time limit stop both reasons. An inventory not read, an ECS container list not read, and an empty running selection stop `not_running`, and the run says which. A refused withdrawal write leaves the findings as they were and is listed. | |
+| req-anchore-withdrawal-5 | Only Its Own Scope | Implemented | An image outside the configuration's repositories is never withdrawn and never probed; an image that left the list with no stored record is counted and left alone. | |
 
 ### The Scope Walk
 ----
@@ -509,7 +548,7 @@ From the vendor's file the image record carries `parent_digest` as a string with
 
 **What is written for the running selection.** Always, whatever the `create` settings: one `anchore_runtime_image` per selected inventory item (`req-anchore-inventory`), so what Anchore saw running is on the grid on a node this plugin owns. Then, where `create.kubernetes` is true, the Kubernetes objects behind the selected Kubernetes records; and where `create.ecs` is true, the `aws_core` ECS nodes behind the selected ECS records that the grid does not already hold. With a `create` setting false, nothing of that kind is written and the records are counted.
 
-**Out of scope is not clean.** An image the scope leaves out is not read, and its findings on the grid are left exactly as they were: nothing is withdrawn (`req-anchore-states-3`). Out-of-scope images are not listed one by one; the run records how many there were. The scan run also records the settings it ran with, each selector's outcome in `scopes_read` or `scopes_not_read`, and these counts:
+**Out of scope is not clean.** An image the scope leaves out is not read, and its findings on the grid are left exactly as they were: nothing is withdrawn (`req-anchore-states-3`). The one exception is an image in the configuration's own repositories that the running selection leaves out, in a run with reconcile authority: it stopped running, and its findings are withdrawn as `not_running` (`req-anchore-withdrawal-2`). Out-of-scope images are not listed one by one; the run records how many there were. The scan run also records the settings it ran with, each selector's outcome in `scopes_read` or `scopes_not_read`, and these counts:
 
 | count on the scan run | meaning |
 | --- | --- |
@@ -536,7 +575,7 @@ From the vendor's file the image record carries `parent_digest` as a string with
 | req-anchore-scope-7 | Selectors Are A Union | Proposed | A record matched by either running selector is selected; with neither set every running record is. | |
 | req-anchore-scope-8 | Prefix On Registry And Repository | Proposed | An image passes the repository filter when the registry, a slash, and the repo of at least one of its tags begin with a listed prefix; with none set every image passes. | |
 | req-anchore-scope-9 | A Selector That Cannot Be Read Selects Nothing | Proposed | A selector whose read failed is listed in `scopes_not_read` with the reason and selects no image; the run never falls back to every image. | |
-| req-anchore-scope-10 | Out Of Scope Resolves Nothing | Proposed | A finding whose image is out of scope in a run is left unchanged by that run. | `req-anchore-states-3`. |
+| req-anchore-scope-10 | Out Of Scope Resolves Nothing | Proposed | A finding whose image is out of scope in a run is left unchanged by that run, except an image in the configuration's repositories that stopped running, in a run with reconcile authority (`req-anchore-withdrawal-2`). | `req-anchore-states-3`. |
 | req-anchore-scope-11 | Not In Anchore Is Counted | Proposed | A selected digest Anchore does not hold is counted in `images_not_in_anchore` and recorded as not read; no finding or verdict is written for it. | |
 | req-anchore-scope-12 | The Observation Is Always Written | Proposed | Every selected inventory item yields an `anchore_runtime_image`, whatever the `create` settings. | |
 | req-anchore-scope-13 | Creation Follows Its Setting | Proposed | Kubernetes objects are written only when `create.kubernetes` is true and `aws_core` ECS nodes only when `create.ecs` is true; otherwise the records are counted and nothing of that kind is written. | |
@@ -1076,7 +1115,7 @@ This section is how the target is measured. It is generated from three committed
 
 <!-- coverage:begin (generated by tap_plugin.anchore.contract.coverage; do not edit by hand) -->
 
-Anchore's API (the committed vendor file) has 247 reads. 20 are landed, 51 are planned and 176 are excluded. The target is hit when none is planned.
+Anchore's API (the committed vendor file) has 247 reads. 21 are landed, 51 are planned and 175 are excluded. The target is hit when none is planned.
 
 **Planned: not yet read.**
 
@@ -1136,7 +1175,7 @@ Anchore's API (the committed vendor file) has 247 reads. 20 are landed, 51 are p
 
 **Landed: the collector reads it.**
 
-`/account`, `/ecs-containers`, `/ecs-services`, `/ecs-tasks`, `/images`, `/images/{image_digest}/ancestors`, `/images/{image_digest}/check`, `/images/{image_digest}/sboms/cyclonedx-json`, `/images/{image_digest}/sboms/native-json`, `/images/{image_digest}/sboms/spdx-json`, `/images/{image_digest}/vuln-annotations`, `/images/{image_digest}/vuln/{vuln_type}`, `/inventories`, `/kubernetes-containers`, `/kubernetes-namespaces`, `/kubernetes-nodes`, `/kubernetes-pods`, `/status`, `/system`, `/system/feeds`.
+`/account`, `/ecs-containers`, `/ecs-services`, `/ecs-tasks`, `/images`, `/images/{image_digest}`, `/images/{image_digest}/ancestors`, `/images/{image_digest}/check`, `/images/{image_digest}/sboms/cyclonedx-json`, `/images/{image_digest}/sboms/native-json`, `/images/{image_digest}/sboms/spdx-json`, `/images/{image_digest}/vuln-annotations`, `/images/{image_digest}/vuln/{vuln_type}`, `/inventories`, `/kubernetes-containers`, `/kubernetes-namespaces`, `/kubernetes-nodes`, `/kubernetes-pods`, `/status`, `/system`, `/system/feeds`.
 
 **Excluded, by reason.**
 
@@ -1158,7 +1197,6 @@ Anchore's API (the committed vendor file) has 247 reads. 20 are landed, 51 are p
 | bulk file download (ruled out) | 1: `/downloads/{download_id}` |
 | download of the STIG profile database, a bulk file; an image's STIG results are /images/{image_digest}/stig | 1: `/stig-profiles` |
 | the API root; it names the service and holds no record | 1: `/` |
-| the same record as its entry in the /images list | 1: `/images/{image_digest}` |
 | the vulnerability list the collector reads, in another format | 1: `/images/{image_digest}/vuln/{vuln_type}/cyclonedx-json` |
 
 <!-- coverage:end -->

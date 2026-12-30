@@ -36,6 +36,33 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to withdrawal of images that stopped running or left Anchore (tap 0.10)
+
+Until this release a finding stayed `current` until a later read of its own image dropped it. The findings of an image that
+was scaled to zero, or deleted from Anchore, therefore stayed `current` for ever. A run can now withdraw them, in two cases:
+
+- `not_running`: the configuration reads running images only (`scope.running_only` true) and the image, still in Anchore
+  and in the configuration's repositories, is no longer in the running selection. Nothing is probed.
+- `target_not_returned`: the image is no longer in Anchore's image list, and one read of it answers 404. Each such read
+  spends one unit of the run configuration's `reconcile_budget`.
+
+Neither happens unless you turn it on. Both need the run's reconcile authority, which tap 0.10 puts on the run
+configuration: `reconcile_authority` true on the configuration, and the collector armed (`manage.py arm_reconcile`). With
+either off, a run withdraws nothing for these reasons and its report says so (`WITHDRAWALS_HELD`). With `reconcile_budget`
+0, images that left Anchore are never probed, so `target_not_returned` withdraws nothing; set the budget to at least the
+number of images you expect to leave Anchore between two runs.
+
+A run withdraws nothing as `not_running` when its inventory read failed or selected no running image at all, which it
+treats as unknown, and nothing for either reason when it reached its time limit or was reached at a new address. Every run
+reports what it did in one `WITHDRAWALS` line.
+
+One thing to know before turning it on for two configurations of the same Anchore account: findings belong to the scanner,
+not to the configuration. If a running-only configuration and a whole-estate configuration cover the same repositories, the
+first withdraws the findings of an image that is not running and the second makes them current again, every time. Give the
+two configurations repositories that do not overlap, or leave `reconcile_authority` off on one of them.
+
+This release needs tap 0.10 or later.
+
 ## Upgrading to withdrawn findings (compliance_core 0.9.7)
 
 Up to 0.5.3 a finding that a successful read of its image no longer returned was marked `resolved`, and so was its

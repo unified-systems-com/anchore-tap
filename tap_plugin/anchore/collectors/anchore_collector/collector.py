@@ -54,6 +54,7 @@ from tap_cares.run_record import AccountMismatchError
 from tap_cares.run_report import Scope
 from tap_cares.secrets.models import SecretRef
 from tap_cares.secrets.registry import resolve_secret
+from tap_grid.falsifiers import DROPPED_FROM_OBSERVATION, Expected, FalsifyContext, Probe
 from tap_grid.grift.upgrade import build_header
 from tap_plugin.anchore import batching, kubernetes, neutral, scopes
 from tap_plugin.computing_core.package_identity import from_purl
@@ -68,6 +69,7 @@ from tap_plugin.anchore.collectors.anchore_collector.gate import previous_spec_s
 from tap_plugin.anchore.collectors.anchore_collector.manifest import Source, shipped_manifest
 from tap_plugin.anchore.collectors.anchore_collector.probe import ProbeError, run_probe
 from tap_plugin.anchore.collectors.anchore_collector.validate import validate_body
+from tap_plugin.anchore.reconcile import image as image_probe
 from tap_plugin.anchore.credential import KIND, SCOPE, Credential, CredentialError, SettingsError, canonical_root, connection_from_secret, credential_from, credential_schema, settings_schema
 
 # record_* call-site tokens, minted with scripts/log-site-id.
@@ -109,6 +111,7 @@ _SITE_SCOPES = "c9fe"
 _SITE_NEUTRAL = "6251"
 _SITE_ACCOUNT_CONFIRMED = "a1cc"
 _SITE_WRITE_REFUSED = "d7e2"
+_SITE_WITHDRAWALS = "3e9a"
 
 #: The run's one scope is the account its configuration names (TAP convention `account`).
 _SCOPE_KIND = "account"
@@ -182,6 +185,9 @@ class _Scanner:
     #: Held will-not-fix findings left as they were because vendor_only true hides them from the read.
     will_not_fix_unobserved: int = 0
     withdrawn: int = 0
+    #: Of ``withdrawn``, the findings of images that stopped running, and of images Anchore no longer holds (req-anchore-withdrawal).
+    withdrawn_not_running: int = 0
+    withdrawn_target_not_returned: int = 0
     images_read: int = 0
     images_not_read: int = 0
     sboms: int = 0
@@ -452,9 +458,6 @@ class ImageSbom:
 class AnchoreCollector(CollectorBase):
     """Collect vulnerability findings, SBOMs and inventory from the Anchore instance and account one run configuration names."""
 
-    # A run reads one list and one request per image; the falsifier budget is not used (no reconcile yet).
-    RECONCILE_BUDGET_DEFAULT: ClassVar[int] = 0
-
     # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
     CONFIG_SCHEMA_VERSION: ClassVar[int] = 5
@@ -553,7 +556,7 @@ class AnchoreCollector(CollectorBase):
         summary = "; ".join(written)
         self._report.info(_SITE_RUN_FINISHED, "RUN_FINISHED", summary)
         self._report.set_summary(summary)
-        for label in ("findings", "withdrawn", "images_read", "images_not_read", "sboms", "runtime_images", "ecs_links"):
+        for label in ("findings", "withdrawn", "withdrawn_not_running", "withdrawn_target_not_returned", "images_read", "images_not_read", "sboms", "runtime_images", "ecs_links"):
             self._report.count(label, getattr(scanner, label))
         if self._shortfalls:
             # The first shortfall names the reason; the message lists each, in the order they happened.
@@ -803,6 +806,7 @@ class AnchoreCollector(CollectorBase):
                 del read[read_before:]
                 out.images_not_read += 1
                 not_read.append({"scope": f"image:{digest}", "reason": "read, but its write was refused; its findings were left as they were"})
+        self._withdraw_absent(client, credential, extract, by_id, run_id, out, not_read, tag, shared, started, deadline, chosen, plan, running, inventory_read)
         # Everything after this point is the running inventory's write; held so a refusal of it can be undone.
         self._inventory_held = (self._snapshot(out), inventory_read)
         self._runtime_images(credential, running, out, tag, shared, plan.analyzed_for)
@@ -822,9 +826,6 @@ class AnchoreCollector(CollectorBase):
         if out_of_time or out.images_out_of_time:
             self._shortfall(_SITE_RUN_LIMIT, "RUN_TIME_LIMIT_REACHED", f"{credential.qualified}: the run reached its {settings.max_run_minutes}-minute limit; {out.images_out_of_time} image(s) were not read and their findings were left as they were. What was read is written.", message_data={"max_run_minutes": settings.max_run_minutes, "images_not_read": out.images_out_of_time})
         read.extend(inventory_read)
-        for gone in sorted(store.current_target_keys(credential.scanner_key) - set(chosen)):
-            # An image that left the list is not a cleared image: its findings stay as they were, and say so.
-            not_read.append({"scope": f"image:{gone}", "reason": "no longer in the image list; its findings were left as they were"})
         if out.images_read:
             self._report.info(_SITE_BASE_IMAGE, "BASE_IMAGES", f"{credential.qualified}: Anchore named a base image for {out.images_with_base} of {out.images_read} image(s) read; {out.images_base_refused} were read without the base parameter; {len(out.built_on)} ancestor link(s) written, {out.ancestors_out_of_scope} ancestor(s) outside the repository prefixes not written.", message_data={"images_read": out.images_read, "with_base": out.images_with_base, "base_refused": out.images_base_refused, "ancestor_links": len(out.built_on), "ancestors_out_of_scope": out.ancestors_out_of_scope})
         if out.policy_evaluations or out.policy_untagged or out.policy_superseded:
@@ -878,6 +879,141 @@ class AnchoreCollector(CollectorBase):
             self._report.warn(_SITE_FIELDS_DROPPED, "FIELDS_DROPPED", f"{credential.qualified}: {len(tally.dropped)} value(s) could not be held by the model; each is listed with what became of it.", message_data={"count": len(tally.dropped), "values": tally.dropped[:_LISTED]})
         if tally.skipped or tally.duplicates or tally.uncarried:
             self._report.warn(_SITE_ENTRIES, "ENTRIES_NOT_STORED", f"{credential.qualified}: {tally.skipped} entry(ies) named no usable identifier, {tally.duplicates} repeated an assertion already held, and {len(tally.uncarried)} response key(s) are not stored.", message_data={"skipped": tally.skipped, "duplicates": tally.duplicates, "uncarried_keys": sorted(tally.uncarried)})
+
+    def _withdraw_absent(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None, chosen: dict[str, dict[str, Any]], plan: scoping.ImagesToRead, running: scoping.Running | None, inventory_read: list[str]) -> None:
+        """Withdraw the findings of held images that stopped running, or that Anchore no longer holds (req-anchore-withdrawal).
+
+        Both need the run's reconcile authority, which core hands the run through its context; without
+        it this step withdraws nothing and says so. Neither runs on a run that drifted identity or
+        reached its time limit. ``not_running`` rests on the inventory this run read and is not probed;
+        ``target_not_returned`` rests on one read of the image per candidate, each spending one unit
+        of the run's reconcile budget. Only images in this configuration's own scope are candidates.
+        An image left as it was that is no longer in the image list is named in ``not_read`` with why.
+        """
+        settings = credential.settings
+        held = store.current_target_keys(credential.scanner_key)
+        unlisted = sorted(held - set(chosen))
+        reading = set(plan.digests)
+        # Listed, in this configuration's repositories, holding current findings, and not selected as running.
+        idle = sorted(d for d in held & set(chosen) if settings.running_only and d not in reading and scoping.passes_repository(chosen[d], settings.repository_prefixes))
+        left = "no longer in the image list; its findings were left as they were"
+        if not self._ctx.reconcile_authority:
+            hold: str | None = "reconcile authority is off for this run"
+        elif self._identity_drift:
+            hold = "identity drift (the instance was reached at another address)"
+        elif out.images_out_of_time or (deadline is not None and _monotonic() >= deadline):
+            hold = f"the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"
+        else:
+            hold = None
+        if hold is not None:
+            for gone in unlisted:
+                not_read.append({"scope": f"image:{gone}", "reason": left})
+            self._report.info(_SITE_WITHDRAWALS, "WITHDRAWALS_HELD", f"{credential.qualified}: nothing was withdrawn as not running or as no longer held by Anchore: {hold}. {len(idle)} held image(s) are not selected as running and {len(unlisted)} are no longer in the image list; their findings were left as they were.", message_data={"reason": hold, "not_running": len(idle), "not_listed": len(unlisted)})
+            return
+
+        number = 0
+        idle_withdrawn = 0
+        unknown: str | None = None
+        if settings.running_only:
+            # The inventory is the evidence, so one that was not read whole, or that selects nothing, is none.
+            if running is None:
+                unknown = "the runtime inventory was not read"
+            elif "source:ecs-containers" not in inventory_read:
+                unknown = "the ECS container list was not read"
+            elif not running.digests:
+                unknown = "the inventory was read and selects no running image for this configuration, which is unknown, not none"
+            if unknown is not None:
+                if idle:
+                    not_read.append({"scope": "withdrawal:not_running", "reason": f"{unknown}; the findings of {len(idle)} held image(s) not selected as running were left as they were"})
+            else:
+                for digest in idle:
+                    number += 1
+                    count = self._withdraw_image(credential, out, not_read, tag, shared, started, digest, decompose.NOT_RUNNING, number)
+                    out.withdrawn_not_running += count
+                    idle_withdrawn += count > 0
+
+        # The one place that decides whether what stops ``not_running`` also stops the probes. It does not:
+        # the image list and the probe are this reason's evidence, and a whole-estate configuration has
+        # no running selection at all. Set this to ``unknown`` to make an unread or empty inventory stop both.
+        probes_held: str | None = None
+        budget = self._ctx.reconcile_budget
+        offered = not any(entry.get("scope") == "source:image" for entry in not_read)
+        records = store.held_image_records(credential.scanner_key, set(unlisted))
+        source = by_id["image"]
+        spent = skipped = inconclusive = unscoped = gone_images = 0
+        for digest in unlisted:
+            row = records.get(digest)
+            if row is None or not isinstance(row.record, dict):
+                # No stored record, so no tags to hold against this configuration's repositories (req-anchore-withdrawal-5).
+                unscoped += 1
+                not_read.append({"scope": f"image:{digest}", "reason": "no longer in the image list; no record of its tags is held, so whether it is in this configuration's scope is unknown and its findings were left as they were"})
+                continue
+            if not scoping.passes_repository(row.record, settings.repository_prefixes):
+                not_read.append({"scope": f"image:{digest}", "reason": left})
+                continue
+            if probes_held is not None:
+                not_read.append({"scope": f"image:{digest}", "reason": f"no longer in the image list; not probed: {probes_held}; its findings were left as they were"})
+                continue
+            if not offered:
+                not_read.append({"scope": f"image:{digest}", "reason": "no longer in the image list; the instance does not offer the read that says whether Anchore still holds it, so its findings were left as they were"})
+                continue
+            if deadline is not None and _monotonic() >= deadline:
+                not_read.append({"scope": f"image:{digest}", "reason": f"no longer in the image list; not probed: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time); its findings were left as they were"})
+                continue
+            if spent >= budget:
+                skipped += 1
+                not_read.append({"scope": f"image:{digest}", "reason": f"no longer in the image list; not probed: the run's reconcile budget of {budget} probe(s) was spent; its findings were left as they were"})
+                continue
+            spent += 1
+            prober = image_probe.ImageProbe(lambda wanted: self._probe_image(client, extract, source, wanted), {row.entity_id: Expected(source_id=digest)})
+            verdict = prober.batch_falsify([image_probe.candidate(row.entity_id, digest)], FalsifyContext(batch_id=run_id, statement=None))[0]
+            if verdict.verdict != DROPPED_FROM_OBSERVATION:
+                inconclusive += 1
+                detail = (verdict.probe or {}).get("detail") or verdict.reason or ""
+                not_read.append({"scope": f"image:{digest}", "reason": f"no longer in the image list; the read of it did not say Anchore no longer holds it ({verdict.verdict}{', ' + detail if detail else ''}), so its findings were left as they were"})
+                continue
+            number += 1
+            count = self._withdraw_image(credential, out, not_read, tag, shared, started, digest, decompose.TARGET_NOT_RETURNED, number)
+            out.withdrawn_target_not_returned += count
+            gone_images += count > 0
+        running_part = f"not running: {unknown}, nothing withdrawn" if unknown is not None else f"not running: {out.withdrawn_not_running} finding(s) of {idle_withdrawn} image(s) withdrawn" if settings.running_only else "not running: not considered, scope.running_only is false"
+        self._report.info(
+            _SITE_WITHDRAWALS,
+            "WITHDRAWALS",
+            f"{credential.qualified}: {running_part}. No longer held by Anchore: {out.withdrawn_target_not_returned} finding(s) of {gone_images} image(s) withdrawn; {spent} probe(s) spent of a reconcile budget of {budget}, {skipped} image(s) not probed for budget, {inconclusive} probe(s) inconclusive, {unscoped} image(s) with no record of their tags.",
+            message_data={"not_running": out.withdrawn_not_running, "not_running_images": idle_withdrawn, "not_running_unknown": unknown, "target_not_returned": out.withdrawn_target_not_returned, "target_not_returned_images": gone_images, "probes_spent": spent, "budget": budget, "skipped_for_budget": skipped, "inconclusive": inconclusive, "no_record": unscoped},
+        )
+
+    @staticmethod
+    def _probe_image(client: ReadOnlyClient, extract: dict[str, Any], source: Source, digest: str) -> Probe:
+        """One read of one image, in core's probe terms: only a 404 says Anchore does not hold it."""
+        body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest))
+        if failure is None:
+            return image_probe.probe_of(200, body)
+        if failure.status is not None:
+            return image_probe.probe_of(failure.status, None)
+        return Probe("errored", detail=failure.reason)
+
+    def _withdraw_image(self, credential: Credential, out: _Scanner, not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, digest: str, reason: str, number: int) -> int:
+        """Withdraw every current finding of one image, as one write; how many landed (0 when the write was refused).
+
+        Each image is its own write, like an image read (req-anchore-limits-9), so a refusal loses one
+        image's withdrawal and that image is listed as left alone. The neutral finding leaves the open
+        set with its own, as it does for ``not_returned``.
+        """
+        held = self._snapshot(out)
+        rows = store.current_findings(credential.scanner_key, digest)
+        for index, row in enumerate(rows):
+            gone = decompose.withdrawn_node(row, f"{tag}:w{number}:{index}", started.isoformat(), reason)
+            out.nodes.append(gone)
+            self._vulnerabilities(out, [gone], shared)
+            self._neutral(out, [gone], digest, {}, shared)
+        if not self._flush(out, f"withdrawal of image {digest}", f"withdrawal:{digest}"):
+            self._restore(out, held)
+            not_read.append({"scope": f"withdrawal:{digest}", "reason": f"its findings were to be withdrawn ({reason}), but the write was refused; they were left as they were"})
+            return 0
+        out.withdrawn += len(rows)
+        return len(rows)
 
     def _image(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, settings: Any, deadline: float | None, image: dict[str, Any], index: int, digest: str, tally: _Tally, started: datetime) -> None:
         """Read one selected image and stage everything about it: one unit of the run's writes (req-anchore-limits-9)."""
@@ -943,7 +1079,7 @@ class AnchoreCollector(CollectorBase):
                     out.will_not_fix_unobserved += (row.vulnerability_id, row.package_key) not in result.seen_keys
                     continue
                 if (row.vulnerability_id, row.package_key) not in result.seen_keys:
-                    gone = decompose.withdrawn_node(row, f"{tag}:r{index}:{out.withdrawn}", started.isoformat())
+                    gone = decompose.withdrawn_node(row, f"{tag}:r{index}:{out.withdrawn}", started.isoformat(), decompose.NOT_RETURNED)
                     out.nodes.append(gone)
                     # The neutral finding leaves the open set with it: the same key, now withdrawn. Its record and
                     # edges are written too, for a finding stored before the neutral shape existed.
