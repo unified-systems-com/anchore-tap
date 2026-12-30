@@ -10,11 +10,20 @@ This falsifier is not registered under ``[falsifiers]``: the reconcile verb has 
 the instance, so the collector calls it during its own run and spends its run's budget on it.
 """
 
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
-import uuid
 
-from tap_grid.falsifiers import UNDETERMINED, Candidate, Expected, Falsifier, FalsifyContext, Probe, Verdict, verdict_from_probe
+from tap_grid.falsifiers import (
+    UNDETERMINED,
+    Candidate,
+    Expected,
+    Falsifier,
+    FalsifyContext,
+    Probe,
+    Verdict,
+    verdict_from_probe,
+)
 
 #: The candidate's reason, as the image's findings will carry it once withdrawn.
 REASON = "target_not_returned"

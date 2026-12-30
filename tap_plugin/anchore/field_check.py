@@ -162,6 +162,7 @@ _LABELS = frozenset(
         "inventories",
         "inventory",
         "kubernetes",
+        "not_running",
         "link",
         "policy",
         "probe",
