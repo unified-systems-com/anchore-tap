@@ -633,7 +633,7 @@ def fired_through_core(monkeypatch, instance: Instance):
     secret_registry.register(key, Secret(SecretRef(scope=scope, key=key), kind, "test", data, {}, Path("/dev/null")), scope=scope)
     try:
         with acting_as(get_builtin_actor(BOOTLOADER)):
-            configuration = create_run_configuration(component="anchore:anchore", name="demo", settings=config.settings, secret_ref=config.secret_ref)
+            configuration = create_run_configuration(component="anchore:anchore", name="demo", settings=config.settings, secret_ref=config.secret_ref, reconcile_authority=False, reconcile_budget=0)
         with acting_as(get_builtin_actor(SCHEDULER)):
             job = run_collection(collector, run_configuration=configuration, caller_context=CallerContext(), manual_run=True, manual_run_source="test")
     finally:

@@ -36,6 +36,33 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to withdrawal of images that stopped running or left Anchore (tap 0.10)
+
+Until this release a finding stayed `current` until a later read of its own image dropped it. The findings of an image that
+was scaled to zero, or deleted from Anchore, therefore stayed `current` for ever. A run can now withdraw them, in two cases:
+
+- `not_running`: the configuration reads running images only (`scope.running_only` true) and the image, still in Anchore
+  and in the configuration's repositories, is no longer in the running selection. Nothing is probed.
+- `target_not_returned`: the image is no longer in Anchore's image list, and one read of it answers 404. Each such read
+  spends one unit of the run configuration's `reconcile_budget`.
+
+Neither happens unless you turn it on. Both need the run's reconcile authority, which tap 0.10 puts on the run
+configuration: `reconcile_authority` true on the configuration, and the collector armed (`manage.py arm_reconcile`). With
+either off, a run withdraws nothing for these reasons and its report says so (`WITHDRAWALS_HELD`). With `reconcile_budget`
+0, images that left Anchore are never probed, so `target_not_returned` withdraws nothing; set the budget to at least the
+number of images you expect to leave Anchore between two runs.
+
+A run withdraws nothing as `not_running` when its inventory read failed or selected no running image at all, which it
+treats as unknown, and nothing for either reason when it reached its time limit or was reached at a new address. Every run
+reports what it did in one `WITHDRAWALS` line.
+
+One thing to know before turning it on for two configurations of the same Anchore account: findings belong to the scanner,
+not to the configuration. If a running-only configuration and a whole-estate configuration cover the same repositories, the
+first withdraws the findings of an image that is not running and the second makes them current again, every time. Give the
+two configurations repositories that do not overlap, or leave `reconcile_authority` off on one of them.
+
+This release needs tap 0.10 or later.
+
 ## Upgrading to withdrawn findings (compliance_core 0.9.7)
 
 Up to 0.5.3 a finding that a successful read of its image no longer returned was marked `resolved`, and so was its
@@ -98,7 +125,7 @@ and Anchore-native documents are recorded only, and a CycloneDX document over th
 
 ## Upgrading to tap 0.7
 
-The floor is tap 0.7.1 (the fleet pass, tap#1760). The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.13.1 and compliance_core 0.9.3. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
+The floor is tap 0.10.0-rc.1: the collector declares to core what a run resolves by absence, and every edge type declares at most one live edge per source, both of which core 0.10 requires. The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.17.0 and compliance_core 0.10.0, the first releases of each that run on tap 0.10. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
 
 ## Upgrading to tap 0.6
 
@@ -259,7 +286,9 @@ the inventory, a Kubernetes or ECS list, a policy evaluation, a VEX or ancestor 
 the scope's reason and message name which; core then marks the run's lifecycle batch failed, while what was read
 stays written. `failed` means the scanner was skipped, or core refused the account: stopped before its first write, nothing was
 written; stopped partway, the images written before the stop stay, and the report says how many (`RUN_STOPPED`).
-A write the grid refuses loses only its own image (`WRITE_REFUSED`, scope `partial`). With no envelope
+A write the grid refuses loses only its own image (`WRITE_REFUSED`, scope `partial`). A write over
+`limits.max_batch_rows` that is refused partway is reported as `WRITE_PARTLY_LANDED`, naming what landed; nothing
+it would have withdrawn is withdrawn unless everything it read landed. With no envelope
 loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), which is the intended refusal.
 
 ## Standing it up
@@ -267,4 +296,4 @@ loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), w
 The plugin's own tests run in the stack described by `tap_plugin/anchore/boot/ci.boot.json`:
 `spawn-session.sh <label> --from 'git+https://github.com/unified-systems-com/anchore-tap@<rev>#ci' --dev-plugins anchore`,
 then `pytest --pyargs tap_plugin.anchore.tests`. The record pins `computing_core`, `compliance_core` and
-`aws_core` at their tap 0.6 reset releases, and this plugin at its own release.
+`aws_core` at their tap 0.10 releases, and this plugin at its own release.

@@ -92,7 +92,7 @@ class TestDrawnByCore:
         assert (choice.path, choice.discriminator, [o.const for o in choice.options]) == (("limits", "run_time"), "kind", ["unlimited", "minutes"])
         settings = json.loads((cred.SETTINGS_SCHEMA_PATH.parent / "examples" / "anchore.settings.example.json").read_text(encoding="utf-8"))
         settings["limits"]["run_time"] = copy.deepcopy(run_time)
-        config = SimpleNamespace(name="demo", description="", secret_ref="anchore:demo", max_concurrent_runs=None)
+        config = SimpleNamespace(name="demo", description="", secret_ref="anchore:demo", max_concurrent_runs=None, reconcile_authority=False, reconcile_budget=0)
         initial = initial_for(form_class, config, settings)
         form = form_class(data={k: v for k, v in initial.items() if v is not None})
         assert form.is_valid(), form.errors

@@ -21,6 +21,7 @@ from tap_grid.models import Edge
 from tap_grid.registry import get_model_class
 from tap_plugin.anchore import keys
 from tap_plugin.anchore.models.finding import AnchoreFinding
+from tap_plugin.anchore.models.image import AnchoreImage
 from tap_plugin.anchore.models.policy_evaluation import AnchorePolicyEvaluation
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.models.vex_annotation import AnchoreVexAnnotation
@@ -49,6 +50,13 @@ def current_findings(scanner_key: str, target_key: str) -> list[AnchoreFinding]:
 def current_target_keys(scanner_key: str) -> set[str]:
     """The images that have findings no read has withdrawn."""
     return set(AnchoreFinding.objects.filter(scanner_key=scanner_key, target_kind="image", state="current").values_list("target_key", flat=True).distinct())
+
+
+def held_image_records(scanner_key: str, digests: set[str]) -> dict[str, AnchoreImage]:
+    """This scanner's stored record of each of the images named, by digest; an image with none is absent."""
+    if not digests:
+        return {}
+    return {row.image_digest: row for row in AnchoreImage.objects.filter(scanner_key=scanner_key, image_digest__in=digests)}
 
 
 def image_host_exists(digest: str) -> bool:

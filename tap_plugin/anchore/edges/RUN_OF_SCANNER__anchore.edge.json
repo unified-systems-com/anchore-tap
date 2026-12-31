@@ -13,5 +13,6 @@
   },
   "default_dimensions": {
     "anchore.area": "run"
-  }
+  },
+  "at_most_one_live_per_source": false
 }

@@ -5,7 +5,7 @@
 # No `harness_ref` (that is an override for the nightly and debugging, never a PR default)
 # and no `boot_profile` (retired form): the in-package tap_plugin/anchore/boot/ci.boot.json
 # IS the opt-in, and conformance fails closed without it (req-boot-bootstrap-ci-record-6).
-# The `uses:` pin is tap v0.6.4 (85577c0c, 2026-12-02). The harness core comes from
+# The `uses:` pin is tap v0.10.0-rc.1 (2ec96262, 2026-12-30). The harness core comes from
 # requires_tap (the floor tag), not from this pin, which only picks the workflow logic.
 name: ci
 
@@ -27,6 +27,6 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@9556e3670b1bc90351bae0b89fd4bb5f6fc2e831
+    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@2ec962621b5826807c46a040c4c0dda9374ae2cc # v0.10.0-rc.1
     with:
       plugin_slug: anchore

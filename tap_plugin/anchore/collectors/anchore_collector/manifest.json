@@ -65,6 +65,16 @@
       ]
     },
     {
+      "id": "image",
+      "path": "/images/{image_digest}",
+      "scope": "image",
+      "required": false,
+      "required_fields": [
+        "image_digest"
+      ],
+      "optional_fields": []
+    },
+    {
       "id": "image_vulnerabilities",
       "path": "/images/{image_digest}/vuln/{vuln_type}",
       "scope": "image",
@@ -81,6 +91,8 @@
         "vulnerabilities[].is_kev",
         "vulnerabilities[].epss",
         "vulnerabilities[].nvd_data",
+        "vulnerabilities[].nvd_data[].is_kev",
+        "vulnerabilities[].nvd_data[].epss",
         "vulnerabilities[].vendor_data",
         "vulnerabilities[].package",
         "vulnerabilities[].package_path",

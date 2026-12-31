@@ -41,9 +41,33 @@ _CARRIED = (
     "feed_group", "detected_at", "inherited_from_base", "package", "package_name", "package_version",
     "package_type", "package_path", "purl", "package_cpe", "package_cpe23", "matched_on_cpes",
 )
+def _kev_from_nvd(nvd_data: Any) -> bool | None:
+    """The known-exploited flag from the entry's ``nvd_data``: true if any entry says so, false if one says false and none true, None if none says.
+
+    Entries can disagree. The flag says the vulnerability is on a known-exploited list, so one entry
+    saying true is that statement, and an entry saying false is a source that does not list it.
+    """
+    flags = [e.get("is_kev") for e in nvd_data or [] if isinstance(e, dict) and isinstance(e.get("is_kev"), bool)] if isinstance(nvd_data, list) else []
+    return any(flags) if flags else None
+
+
+def _epss_from_nvd(nvd_data: Any) -> list[Any] | None:
+    """Every ``nvd_data`` entry's ``epss`` object, in order, none chosen over another; None if no entry carries one."""
+    scores = [e["epss"] for e in nvd_data or [] if isinstance(e, dict) and isinstance(e.get("epss"), dict)] if isinstance(nvd_data, list) else []
+    return scores or None
+
+
+#: Fields an instance may fill only inside each ``nvd_data`` entry (anchore-tap#136): read from there when the entry's top level does not carry them.
+_FROM_NVD: dict[str, Any] = {"is_kev": _kev_from_nvd, "epss": _epss_from_nvd}
+
+
 CURRENT = "current"
 #: compliance_core's conventional reason: a read that would have returned the finding no longer did.
 NOT_RETURNED = "not_returned"
+#: The run's inventory read no longer reports the finding's image as running (req-anchore-withdrawal-2).
+NOT_RUNNING = "not_running"
+#: compliance_core's conventional reason: the scanner no longer holds the finding's target (req-anchore-withdrawal-3).
+TARGET_NOT_RETURNED = "target_not_returned"
 
 
 #: An image digest as the image host's key holds it (computing_core: host type oci-digest).
@@ -554,7 +578,10 @@ def finding_fields(entry: dict[str, Any], scanner_key: str, target_key: str, run
     }
     unidentifiable = False
     for key in _CARRIED:
-        value, why = _fit(AnchoreFinding, key, entry.get(key), AnchoreFinding.FIELD_CRUD_SCHEMA[key])
+        carried = entry.get(key)
+        if carried is None and key in _FROM_NVD:
+            carried = _FROM_NVD[key](entry.get("nvd_data"))
+        value, why = _fit(AnchoreFinding, key, carried, AnchoreFinding.FIELD_CRUD_SCHEMA[key])
         # A package value the model cannot hold is part of the finding's identity: storing the entry
         # with it nulled would make two different packages one assertion, so the entry is not stored.
         part_of_identity = why is not None and key in ("package", "package_path")
@@ -594,20 +621,39 @@ def decompose_image(entries: list[Any], scanner_key: str, target_key: str, run_i
     return out
 
 
-def withdrawn_node(row: AnchoreFinding, ref: str, withdrawn_at: str) -> dict[str, Any]:
-    """A previously current finding that a successful read of its image no longer reports.
+def withdrawn_node(row: AnchoreFinding, ref: str, withdrawn_at: str, reason: str) -> dict[str, Any]:
+    """A previously current finding, withdrawn for the reason the caller states.
 
-    It is withdrawn, not resolved: Anchore did not report a fix, and an image digest does not change,
-    so the finding left the read because Anchore's data changed (req-anchore-states-6). Every field is
-    re-sent as it was stored, because a write replaces the node; only the state, the reason and the
-    time change. The assertion is not deleted and not interpreted.
+    ``not_returned``: a successful read of its image no longer reports it. It is withdrawn, not
+    resolved: Anchore did not report a fix, and an image digest does not change, so the finding left
+    the read because Anchore's data changed (req-anchore-states-6). ``not_running`` and
+    ``target_not_returned``: the image itself left the running inventory, or Anchore
+    (req-anchore-withdrawal). Every field is re-sent as it was stored, because a write replaces the
+    node; only the state, the reason and the time change. The assertion is not deleted and not
+    interpreted.
     """
     fields = {name: getattr(row, name) for name in AnchoreFinding.FIELD_CRUD_SCHEMA}
     fields["state"] = WITHDRAWN
-    fields["withdrawal_reason"] = NOT_RETURNED
+    fields["withdrawal_reason"] = reason
     fields["withdrawn_at"] = withdrawn_at
     fields["last_seen_run_id"] = row.last_seen_run_id
     return envelope(ref, AnchoreFinding, row.get_name(), fields)
+
+
+#: The run counter each closing row of this plugin's own types was counted under when it was staged.
+CLOSING_COUNTERS = {"anchore__anchore_finding": "withdrawn", "anchore__anchore_vex_annotation": "vex_withdrawn", "anchore__anchore_policy_evaluation": "policy_superseded"}
+
+
+def closes(node: dict[str, Any]) -> bool:
+    """Whether this row closes something by absence: a withdrawn finding or annotation, a superseded verdict, or the neutral finding leaving the open set.
+
+    A split write sends these last (``batching.plan``), so none lands unless everything the write
+    read has landed (anchore-tap#105).
+    """
+    fields = node.get("node", {})
+    if node.get("entity", {}).get("entity_type") == "compliance_core__compliance_finding":
+        return fields.get("status") == WITHDRAWN
+    return fields.get("state") in (WITHDRAWN, SUPERSEDED)
 
 
 def scanner_node(ref: str, instance_name: str, api_root: str, account: str, scanner_key: str, version: str | None) -> dict[str, Any]:

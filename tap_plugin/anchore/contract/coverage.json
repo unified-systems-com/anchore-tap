@@ -18,7 +18,6 @@
     {"pattern": "^/images/\\{image_digest\\}/vuln/\\{vuln_type\\}/cyclonedx-json$", "status": "excluded", "reason": "the vulnerability list the collector reads, in another format"},
     {"pattern": "^/images/\\{image_digest\\}/(vuln|content|metadata)$", "status": "excluded", "reason": "lists the names of the types the collector asks for; it holds no record"},
     {"pattern": "^/sources/\\{source_id\\}/(vuln|content)$", "status": "excluded", "reason": "lists the names of the types the collector asks for; it holds no record"},
-    {"pattern": "^/images/\\{image_digest\\}$", "status": "excluded", "reason": "the same record as its entry in the /images list"},
     {"pattern": "^/kubernetes-(namespaces|nodes|pods)/\\{[a-z_]+\\}$", "status": "excluded", "reason": "the same record as its entry in the list the collector reads"},
     {"pattern": "^/images/\\{image_digest\\}/content/files$", "status": "planned", "reason": "every file of every image: very large; how to land it is undecided"}
   ]
