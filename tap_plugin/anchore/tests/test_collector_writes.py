@@ -268,7 +268,9 @@ class TestASplitWriteThatPartlyLands:
         assert told["message_data"]["batches"] == 1, "the run record's only"
 
     def test_a_stop_after_a_partly_landed_write_is_not_nothing_written(self, tmp_path, monkeypatch):
-        from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollectorError
+        from tap_plugin.anchore.collectors.anchore_collector.collector import (
+            AnchoreCollectorError,
+        )
 
         configure(tmp_path, monkeypatch, {"running_only": False}, limits={"max_batch_rows": 100})
         server = two_images(first=[vuln("CVE-2024-0001", purl="pkg:deb/debian/lib0@1.0")])

@@ -7,13 +7,13 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
 
-    dependencies = [
+    dependencies = [  # noqa: RUF012 (Django reads the class attribute)
         ('anchore', '0003_finding_withdrawal'),
         ('tap_grid', '0008_history_subject_index'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
-    operations = [
+    operations = [  # noqa: RUF012 (Django reads the class attribute)
         migrations.AlterField(
             model_name='historicalanchorefinding',
             name='entity',

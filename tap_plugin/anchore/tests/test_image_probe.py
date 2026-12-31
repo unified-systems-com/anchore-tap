@@ -5,7 +5,13 @@ import uuid
 import pytest
 from tap_plugin.anchore.reconcile.image import ImageProbe, candidate, probe_of
 
-from tap_grid.falsifier_testing import CASE_DROPPED, CASE_FORBIDDEN, CASE_PRESENT, CASE_REIDENTIFIED, run_four_cases
+from tap_grid.falsifier_testing import (
+    CASE_DROPPED,
+    CASE_FORBIDDEN,
+    CASE_PRESENT,
+    CASE_REIDENTIFIED,
+    run_four_cases,
+)
 from tap_grid.falsifiers import UNDETERMINED, Expected, FalsifyContext
 
 HELD = {case: (uuid.uuid4(), "sha256:" + f"{index:02x}" * 32) for index, case in enumerate((CASE_PRESENT, CASE_DROPPED, CASE_FORBIDDEN, CASE_REIDENTIFIED), start=1)}
