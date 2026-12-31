@@ -9,7 +9,9 @@ import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model regi
 import tap_plugin.compliance_core.models as compliance  # noqa: F401 — trigger model registration
 import tap_plugin.computing_core.models as computing  # noqa: F401 — trigger model registration
 from tap_plugin.anchore.client import ReadOnlyClient
-from tap_plugin.anchore.collectors.anchore_collector import collector as collector_module
+from tap_plugin.anchore.collectors.anchore_collector import (
+    collector as collector_module,
+)
 from tap_plugin.anchore.collectors.anchore_collector import store
 from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 from tap_plugin.anchore.models.finding import AnchoreFinding
@@ -18,7 +20,13 @@ from tap_plugin.anchore.tests import runconfig
 from tap_plugin.anchore.tests.fakes import response
 from tap_plugin.anchore.tests.test_anchore_credential import data, write
 from tap_plugin.anchore.tests.test_collector_limits import ticking
-from tap_plugin.anchore.tests.test_collector_run import DIGEST, OTHER, Instance, no_sockets, vuln  # noqa: F401 — no_sockets is autouse
+from tap_plugin.anchore.tests.test_collector_run import (  # noqa: F401 — no_sockets is autouse
+    DIGEST,
+    OTHER,
+    Instance,
+    no_sockets,
+    vuln,
+)
 from tap_plugin.anchore.tests.test_collector_scope import item
 from tap_plugin.anchore.tests.test_collector_writes import watch_writes
 
@@ -153,6 +161,36 @@ class TestNotRunning:
         ctx = run(monkeypatch, instance)
         assert states() == {DIGEST: CURRENT, OTHER: CURRENT}
         assert "1-minute limit" in told(ctx, "WITHDRAWALS_HELD")["message_data"]["reason"]
+
+    def test_the_time_limit_reached_between_two_withdrawals_stops_the_second(self, tmp_path, monkeypatch):
+        """The limit is asked before each image's withdrawal, not once for them all."""
+        third = "sha256:" + "ef" * 32
+        configure(tmp_path, monkeypatch, {"running_only": True})
+        instance = Instance(images=[image(DIGEST), image(OTHER, TOOLS), image(third, [{"registry": "registry.example", "repo": "jobs", "tag": "1"}])])
+        instance.vulns[OTHER] = [vuln("CVE-2024-0009")]
+        instance.vulns[third] = [vuln("CVE-2024-0010")]
+        # The canned instance answers for two images; the third is given the same reads here.
+        for read, answer in (("ancestors", instance._ancestors), ("check", instance._check), ("vuln-annotations", instance._vex), ("vuln/all", instance._vulns)):
+            instance.transport.routes[f"/images/{third}/{read}"] = answer(third)
+        instance.inventory = [item("prod/default", DIGEST), item("prod/default", OTHER), item("prod/default", third)]
+        run(monkeypatch, instance)
+        assert states() == {DIGEST: CURRENT, OTHER: CURRENT, third: CURRENT}
+
+        configure(tmp_path, monkeypatch, {"running_only": True}, limits={"run_time": {"kind": "minutes", "minutes": 1}})
+        instance.inventory = [item("prod/default", DIGEST)]
+        now = [0.0]
+        monkeypatch.setattr(collector_module, "_monotonic", lambda: now[0])
+        withdraw = AnchoreCollector._withdraw_image
+
+        def then_the_limit_passes(self, *args, **kwargs):
+            count = withdraw(self, *args, **kwargs)
+            now[0] = 61.0
+            return count
+
+        monkeypatch.setattr(AnchoreCollector, "_withdraw_image", then_the_limit_passes)
+        run(monkeypatch, instance)
+        assert states() == {DIGEST: CURRENT, OTHER: ("withdrawn", "not_running"), third: CURRENT}
+        assert "1-minute limit" in not_read()[f"withdrawal:{third}"]
 
     @pytest.mark.spec("req-anchore-withdrawal-4")
     def test_a_run_that_drifted_identity_withdraws_nothing(self, both_running, tmp_path, monkeypatch):

@@ -994,6 +994,10 @@ class AnchoreCollector(CollectorBase):
                     not_read.append({"scope": "withdrawal:not_running", "reason": f"{unknown}; the findings of {len(idle)} held image(s) not selected as running were left as they were"})
             else:
                 for digest in idle:
+                    # Each withdrawal is a write that takes time, so the limit is asked again before each one.
+                    if deadline is not None and _monotonic() >= deadline:
+                        not_read.append({"scope": f"withdrawal:{digest}", "reason": f"not selected as running; not withdrawn: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time); its findings were left as they were"})
+                        continue
                     number += 1
                     count = self._withdraw_image(credential, out, not_read, tag, shared, started, digest, decompose.NOT_RUNNING, number)
                     out.withdrawn_not_running += count
