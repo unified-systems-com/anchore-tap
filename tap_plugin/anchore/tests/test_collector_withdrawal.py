@@ -5,9 +5,11 @@ budget the way core gives them: through the context, from the run's own stamp.
 """
 
 import pytest
-import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model registration
 import tap_plugin.compliance_core.models as compliance  # noqa: F401 — trigger model registration
 import tap_plugin.computing_core.models as computing  # noqa: F401 — trigger model registration
+from tap_cares.run_context import CollectionContext
+
+import tap_plugin.anchore.models as anchore  # noqa: F401 — trigger model registration
 from tap_plugin.anchore.client import ReadOnlyClient
 from tap_plugin.anchore.collectors.anchore_collector import (
     collector as collector_module,
@@ -29,8 +31,6 @@ from tap_plugin.anchore.tests.test_collector_run import (  # noqa: F401 — no_s
 )
 from tap_plugin.anchore.tests.test_collector_scope import item
 from tap_plugin.anchore.tests.test_collector_writes import watch_writes
-
-from tap_cares.run_context import CollectionContext
 
 APP = [{"registry": "registry.example", "repo": "app", "tag": "1"}]
 TOOLS = [{"registry": "registry.example", "repo": "tools", "tag": "1"}]
