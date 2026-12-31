@@ -296,4 +296,4 @@ loaded, the run fails before declaring a scope (`error`, scopes `undeclared`), w
 The plugin's own tests run in the stack described by `tap_plugin/anchore/boot/ci.boot.json`:
 `spawn-session.sh <label> --from 'git+https://github.com/unified-systems-com/anchore-tap@<rev>#ci' --dev-plugins anchore`,
 then `pytest --pyargs tap_plugin.anchore.tests`. The record pins `computing_core`, `compliance_core` and
-`aws_core` at their tap 0.6 reset releases, and this plugin at its own release.
+`aws_core` at their tap 0.10 releases, and this plugin at its own release.
