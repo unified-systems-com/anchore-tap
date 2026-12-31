@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.7.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* run on tap 0.10
+
+### Features
+
+* **collector:** withdraw findings when an image stops running or leaves Anchore ([e5d1cc3](https://github.com/unified-systems-com/anchore-tap/commit/e5d1cc3949dd20bf9321c7805535b30cd886efbb))
+* declare at_most_one_live_per_source on every edge type ([bd4cb25](https://github.com/unified-systems-com/anchore-tap/commit/bd4cb256f7c197ab7dc8192b2b77e4fa41092413))
+
+
+### Bug Fixes
+
+* **collector:** a split write that partly lands withdraws nothing early and says what landed ([e9ed7f5](https://github.com/unified-systems-com/anchore-tap/commit/e9ed7f5360980dde5e2fa0974e2a452393188e28))
+* **collector:** ask the run's time limit before each not_running withdrawal ([15076df](https://github.com/unified-systems-com/anchore-tap/commit/15076df3c52782f36d7ab1a87fe0572e7eba197e))
+* **collector:** read is_kev and epss from nvd_data when the entry's top level carries none ([b9bdbfc](https://github.com/unified-systems-com/anchore-tap/commit/b9bdbfc1b734ca3b2ebe36ab75e50826e146f386))
+* index each history table by subject, as tap 0.10 does ([a6f3591](https://github.com/unified-systems-com/anchore-tap/commit/a6f3591d914c87ef0039d3029375472228f0c294))
+* pin aws_core 0.12.0, and refresh the CI record's sha256 ([c732fba](https://github.com/unified-systems-com/anchore-tap/commit/c732fbabf0c1a9768a76cb0d09e84a880f93d210))
+* pin computing_core 0.17.0 and compliance_core 0.10.0, and state install.offline ([7ae09fb](https://github.com/unified-systems-com/anchore-tap/commit/7ae09fbbe9cd80f79091a7d2e403f5bd5043e135))
+* run on tap 0.10 ([acc9864](https://github.com/unified-systems-com/anchore-tap/commit/acc9864aa72fe6610890fe8cd632f1f153cda32e))
+
 ## [0.6.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.5.3...v0.6.0) (2026-12-28)
 
 
