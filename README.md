@@ -125,7 +125,7 @@ and Anchore-native documents are recorded only, and a CycloneDX document over th
 
 ## Upgrading to tap 0.7
 
-The floor is tap 0.7.1 (the fleet pass, tap#1760). The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.13.1 and compliance_core 0.9.3. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
+The floor is tap 0.10.0-rc.1: the collector declares to core what a run resolves by absence, and every edge type declares at most one live edge per source, both of which core 0.10 requires. The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.13.1 and compliance_core 0.9.3. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
 
 ## Upgrading to tap 0.6
 
