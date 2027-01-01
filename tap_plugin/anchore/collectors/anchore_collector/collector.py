@@ -1686,6 +1686,17 @@ class AnchoreCollector(CollectorBase):
         record["node"].update(malware_scan_status=result.status, malware_scanners=result.scanners, malware_last_read_run_id=run_id)
         ran = result.status == decompose.MALWARE_RAN
         out.malware_images_scanned += ran
+        held = store.current_malware_findings(credential.scanner_key, digest)
+        named = {row.match_key: row.malware_scanner for row in held}
+        for node in result.nodes:
+            fields = node["node"]
+            if fields["match_key"] in named and named[fields["match_key"]] != fields["malware_scanner"]:
+                # Held as current under another scanner's name, or under none: more than one scanner has
+                # asserted this match, and this read re-checks only one of them. No scanner name is kept.
+                fields["malware_scanner"] = None
+        if result.skipped_entries:
+            # Said whether or not anything is absent: a discarded entry is never silent.
+            not_read.append({"scope": f"malware-resolution:{digest}", "reason": f"{result.skipped_entries} entry(ies) could not be stored; malware findings absent from this read were not withdrawn"})
         out.nodes.extend(result.nodes)
         out.malware_findings += len(result.nodes)
         image = decompose.OCI_DIGEST.fullmatch(digest) is not None
@@ -1710,12 +1721,9 @@ class AnchoreCollector(CollectorBase):
                 out.malware_files += 1
             out.edges.append(decompose.edge(f"{own_ref}:file", "LOCATED_IN_FILE__anchore", own_ref, files[path]))
         self._malware_neutral(out, result.nodes, digest)
-        absent = [row for row in store.current_malware_findings(credential.scanner_key, digest) if row.match_key not in result.seen_keys]
-        if not absent:
-            return
-        if result.skipped_entries:
+        absent = [row for row in held if row.match_key not in result.seen_keys]
+        if not absent or result.skipped_entries:
             # An entry that could not be stored may be a match already held, so its absence proves nothing.
-            not_read.append({"scope": f"malware-resolution:{digest}", "reason": f"{result.skipped_entries} entry(ies) could not be stored, so malware findings absent from this read were not withdrawn"})
             return
         if self._identity_drift:
             not_read.append({"scope": f"malware-resolution:{digest}", "reason": "identity drift (the instance was reached at another address): malware findings absent from this read were not withdrawn"})

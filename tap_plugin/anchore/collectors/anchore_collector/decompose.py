@@ -693,7 +693,9 @@ def malware_read(body: Any, scanner_key: str, digest: str, run_id: str, ref_pref
         out.status = MALWARE_RAN if any(stated) else MALWARE_NOT_ENABLED
     limit = AnchoreMalwareFinding._meta.get_field("malware_scanner").max_length
     names: set[str] = set()
-    for entry in entries:
+    #: match key -> (the staged fields, the index of the scanner entry that listed it first).
+    staged: dict[str, tuple[dict[str, Any], int]] = {}
+    for position, entry in enumerate(entries):
         if not isinstance(entry, dict):
             continue
         scanner = entry.get("scanner")
@@ -713,6 +715,11 @@ def malware_read(body: Any, scanner_key: str, digest: str, run_id: str, ref_pref
             key = match_key_for(path, signature)
             if key in out.seen_keys:
                 out.duplicate_entries += 1
+                first, listed_by = staged[key]
+                if listed_by != position:
+                    # Two scanners list the one match. It is one finding, and no single scanner is its own,
+                    # so it is stored with no scanner name and absence never ends it (req-anchore-malware-4).
+                    first["malware_scanner"] = None
                 continue
             out.seen_keys.add(key)
             fields: dict[str, Any] = {
@@ -729,6 +736,7 @@ def malware_read(body: Any, scanner_key: str, digest: str, run_id: str, ref_pref
                 "withdrawn_at": None,
                 "record": item,
             }
+            staged[key] = (fields, position)
             out.nodes.append(envelope(f"{ref_prefix}:{len(out.nodes)}", AnchoreMalwareFinding, f"{signature} · {path}", fields))
     out.scanners = sorted(names)
     return out
