@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.7.0...v0.8.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* anchore_scan_run.run_id is removed and the type's natural key is now (scanner_key, tap_run_id). Nothing is migrated: tap 0.10 starts on a fresh grid. requires_tap is >=0.10.0-rc.2.
+
+### Features
+
+* read malware scan results; key the scan run by core's run id ([ddfa98e](https://github.com/unified-systems-com/anchore-tap/commit/ddfa98eefb306f56cdf8777a1aa96e99d9d52d68))
+
+
+### Bug Fixes
+
+* a malware match more than one scanner asserted keeps no scanner name ([4e0e0ff](https://github.com/unified-systems-com/anchore-tap/commit/4e0e0ffe7657c391c938843e16db8a2c748c8f70))
+* a malware match more than one scanner asserted keeps no scanner name ([7a210f7](https://github.com/unified-systems-com/anchore-tap/commit/7a210f70e96deb55f149d14aaf2467998bee56ba))
+* never end a malware finding on absence it cannot prove ([12b417c](https://github.com/unified-systems-com/anchore-tap/commit/12b417cd4b955e018f163e7f45d04f9e425fde6e))
+* tell malware scanners apart by name, not by entry position ([ebb8572](https://github.com/unified-systems-com/anchore-tap/commit/ebb8572c06e88cf68e50acdda674a125c631c589))
+
 ## [0.7.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.6.0...v0.7.0) (2026-12-31)
 
 
