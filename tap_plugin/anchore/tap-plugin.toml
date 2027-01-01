@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.7.0" # x-release-please-version
-requires_tap = ">=0.10.0-rc.1"  # scanner reconcile (tap#2228): the collector declares what a run resolves by absence and every edge type declares at_most_one_live_per_source, which core 0.10 requires; a 0.10 grid is fresh only. Earlier floors: the fleet floor (tap#1760) with the boot-record identity block (tap#1759) and the instance-identity checks (tap#1862); 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
+requires_tap = ">=0.10.0-rc.2"  # rc.2: a type declares what ends it (ENDED_BY, tap#2244), which the malware finding does, and the scan run is a run-minted type (RunMinted, tap_run_id). rc.1: scanner reconcile (tap#2228) and at_most_one_live_per_source on every edge type; a 0.10 grid is fresh only. Earlier floors: the fleet floor (tap#1760) with the boot-record identity block (tap#1759) and the instance-identity checks (tap#1862); 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
 slug = "anchore"
 name = "TAP Anchore"
 description = "Anchore Enterprise vulnerability findings, SBOMs, VEX statements and inventory, read from its REST API and held on the grid as Anchore returns them."
@@ -11,9 +11,9 @@ description = "Anchore Enterprise vulnerability findings, SBOMs, VEX statements 
 # names a computing_core type makes it observed. Linking to compliance_core's vulnerability by
 # edge (req-anchore-findings) is a vocabulary reference to review when those edges are added.
 depends_on = [
-  { slug = "computing_core", min_version = "0.17.0", note = "0.17.0 is its first release that runs on tap 0.10. image host (host type oci-digest), package and sbom_document the Anchore nodes link to; the SBOM parser. 0.16.2 raises the SBOM size cap to 32 MiB (Q120a), so 11-15 MB CycloneDX documents parse. 0.16.1 declares INDEXES_PLATFORM_IMAGE__computing_core (req-computing-core-image-index), which this plugin writes from parent_digest. 0.16.0: the package key carries distro (req-computing-core-package-9), the shared package_identity rule, and the stated SBOM transport with the installation's plaintext switch (req-computing-core-sbom-source-auth-8, -9)" },
+  { slug = "computing_core", min_version = "0.18.0", note = "0.18.0 keys a file by the node that holds it and its path (contained_in, file_path), which the malware finding's file record uses. 0.17.0 is its first release that runs on tap 0.10. image host (host type oci-digest), package and sbom_document the Anchore nodes link to; the SBOM parser. 0.16.2 raises the SBOM size cap to 32 MiB (Q120a), so 11-15 MB CycloneDX documents parse. 0.16.1 declares INDEXES_PLATFORM_IMAGE__computing_core (req-computing-core-image-index), which this plugin writes from parent_digest. 0.16.0: the package key carries distro (req-computing-core-package-9), the shared package_identity rule, and the stated SBOM transport with the installation's plaintext switch (req-computing-core-sbom-source-auth-8, -9)" },
   { slug = "compliance_core", min_version = "0.10.0", note = "0.10.0 is its first release that runs on tap 0.10. 0.9.7 for the withdrawn finding status with withdrawal_reason and withdrawn_at (req-anchore-states-6). ABOUT_VULNERABILITY__anchore targets compliance_core__compliance_vulnerability; the collector also writes compliance_core's neutral finding beside each of its own, with the CARRIES_COMPLIANCE_FINDING and CONCERNS_COMPLIANCE_VULNERABILITY edges and, on an image, FOUND_ON_COMPLIANCE_TARGET (declared from v0.9.4, req-anchore-neutral-8), and creates a vulnerability record the grid does not hold (req-anchore-neutral)" },
-  { slug = "aws_core", optional = true, min_version = "0.12.0", note = "req-anchore-shared: an ECS container Anchore reports is joined by RUNS_IMAGE to the aws_core__aws_ecs_container with the same container_arn. The type is taken from the registry by name, never imported; no aws_core node or field is written. Absent, the join is recorded as not read." },
+  { slug = "aws_core", optional = true, min_version = "0.12.1", note = "0.12.1 installs beside computing_core 0.18. req-anchore-shared: an ECS container Anchore reports is joined by RUNS_IMAGE to the aws_core__aws_ecs_container with the same container_arn. The type is taken from the registry by name, never imported; no aws_core node or field is written. Absent, the join is recorded as not read." },
 ]
 
 # The author's DECLARED crypto posture (req-tap-plugin-manifest-v0-fips; spec-fips.md declare-vs-decide).
@@ -26,6 +26,7 @@ status = "compatible"
 anchore__anchore_scanner = "tap_plugin.anchore.models.scanner.AnchoreScanner"
 anchore__anchore_scan_run = "tap_plugin.anchore.models.scan_run.AnchoreScanRun"
 anchore__anchore_finding = "tap_plugin.anchore.models.finding.AnchoreFinding"
+anchore__anchore_malware_finding = "tap_plugin.anchore.models.malware_finding.AnchoreMalwareFinding"
 anchore__anchore_runtime_image = "tap_plugin.anchore.models.runtime_image.AnchoreRuntimeImage"
 anchore__anchore_image = "tap_plugin.anchore.models.image.AnchoreImage"
 anchore__anchore_policy_evaluation = "tap_plugin.anchore.models.policy_evaluation.AnchorePolicyEvaluation"
@@ -45,6 +46,7 @@ ANNOTATES_IMAGE__anchore = "edges/ANNOTATES_IMAGE__anchore.edge.json"
 ANNOTATES_FINDING__anchore = "edges/ANNOTATES_FINDING__anchore.edge.json"
 ABOUT_PACKAGE__anchore = "edges/ABOUT_PACKAGE__anchore.edge.json"
 DETAILS_COMPLIANCE_FINDING__anchore = "edges/DETAILS_COMPLIANCE_FINDING__anchore.edge.json"
+LOCATED_IN_FILE__anchore = "edges/LOCATED_IN_FILE__anchore.edge.json"
 
 # The Dimension node for each dimension key this plugin declares (tap#711). No instance data.
 [grift]
@@ -54,5 +56,5 @@ pages = "grift/pages.grift.json"
 
 [[boot.records]]
 name = "ci"
-description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in - depends_on closure + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "ab326bab38af4575a59cd63a425bf4548aa07d9c550ec40604a5d8f927f4495c"
+description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in - depends_on closure + self at pinned revisions, credential-free. The consumer flips self to editable."
+sha256 = "05cab22534aff2859d7e44ea15d9b980bcb87da79c563d7e6e49a8ac4ef0fb3e"

@@ -72,7 +72,7 @@ class TestAnnotations:
         assert (got.source_type, got.source_name, got.annotation_version) == ("user", "Acme Corp", 2)
         assert got.annotation_updated_at.isoformat().startswith("2026-11-02T10:00:00")
         assert got.record["annotation"]["a_key_the_model_has_no_field_for"] == {"kept": True}
-        assert got.last_seen_run_id == run().run_id
+        assert got.last_seen_run_id == str(run().tap_run_id)
         assert f"vex:{DIGEST}" in run().scopes_read
         held = dimension_view(got.entity)
         assert (held["anchore.area"], held["anchore.instance"]) == ("annotation", KEY)

@@ -54,7 +54,7 @@ def configure(tmp_path, monkeypatch, scope: dict, **over) -> None:
 def run(monkeypatch, instance: Instance, *, authority: bool = True, budget: int = 5) -> CollectionContext:
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
     config = runconfig.config()
-    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None, reconcile={"authority": authority, "budget": budget})
+    ctx = runconfig.JoblessContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None, reconcile={"authority": authority, "budget": budget})
     AnchoreCollector(config).run(ctx)
     return ctx
 
@@ -111,6 +111,21 @@ class TestNotRunning:
         both_running.inventory = [item("prod/default", DIGEST), item("prod/default", OTHER)]
         run(monkeypatch, both_running)
         assert states() == {DIGEST: CURRENT, OTHER: CURRENT}
+
+    @pytest.mark.spec("req-anchore-malware-4")
+    def test_an_image_that_stopped_running_takes_its_malware_findings_with_it(self, both_running, monkeypatch):
+        from tap_plugin.anchore.models.malware_finding import AnchoreMalwareFinding
+
+        # OTHER holds a malware match and no vulnerability: the match alone makes it an image to withdraw.
+        both_running.vulns[OTHER] = []
+        both_running.malware[OTHER] = [{"enabled": True, "scanner": "clamav", "metadata": {}, "findings": [{"path": "/bin/x", "signature": "Sig-1"}]}]
+        run(monkeypatch, both_running)
+        assert AnchoreMalwareFinding.objects.get().state == "current"
+        both_running.inventory = [item("prod/default", DIGEST)]
+        ctx = run(monkeypatch, both_running)
+        match = AnchoreMalwareFinding.objects.get()
+        assert (match.state, match.withdrawal_reason) == ("withdrawn", "not_running") and match.withdrawn_at is not None
+        assert told(ctx, "MALWARE_FINDINGS")["message_data"]["withdrawn"] == 1
 
     @pytest.mark.spec("req-anchore-withdrawal-2")
     def test_it_needs_no_budget(self, both_running, monkeypatch):

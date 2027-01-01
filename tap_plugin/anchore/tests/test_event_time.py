@@ -18,6 +18,7 @@ from tap_plugin.anchore.models import (
     AnchoreImage,
     AnchorePolicyEvaluation,
     AnchoreRuntimeImage,
+    AnchoreMalwareFinding,
     AnchoreScanner,
     AnchoreScanRun,
     AnchoreVexAnnotation,
@@ -39,6 +40,7 @@ DECLARED = {
     AnchoreVexAnnotation: Interval(start="annotation_created_at", kind="created"),
     AnchoreScanRun: Interval(start="started_at", end="finished_at", kind="occurred"),
     AnchoreScanner: NO_EVENT_TIME,
+    AnchoreMalwareFinding: NO_EVENT_TIME,
 }
 
 

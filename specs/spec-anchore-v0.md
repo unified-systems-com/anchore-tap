@@ -464,6 +464,55 @@ A finding stays `current` until something says otherwise. Until this requirement
 | req-anchore-withdrawal-4 | Missing Evidence Withdraws Nothing | Implemented | Identity drift and the time limit stop both reasons. An inventory not read, an ECS container list not read, and an empty running selection stop `not_running`, and the run says which. A refused withdrawal write leaves the findings as they were and is listed. | |
 | req-anchore-withdrawal-5 | Only Its Own Scope | Implemented | An image outside the configuration's repositories is never withdrawn and never probed; an image that left the list with no stored record is counted and left alone. | |
 
+### Malware Scan Results
+----
+RID: `req-anchore-malware`
+
+Status: `Implemented`
+
+Anchore can run a malware scanner over an image when it analyzes it, and returns what the scanner matched at `GET /images/{image_digest}/content/malware`. Until this requirement the collector did not read it, so the grid could not say whether an image had been scanned for malware or what was found. The read is one more per image read. It has no setting: it is made for every image the run reads.
+
+Two things come from it and they are kept apart. The first is whether a scan ran at all, which is a fact about Anchore's analysis of the image and goes on `anchore_image`. The second is each match, which is a finding of its own type. A vulnerability finding and a malware finding are different assertions with different keys, so they are different types.
+
+#### Implementation
+
+**The response.** The committed vendor file gives the body as `content`, a list with one entry per malware scanner. Each entry has `enabled`, `scanner`, `findings` (each a `path` and a `signature`) and `metadata`. Nothing is read from `metadata`. The shape is documented and not yet observed on a real instance.
+
+**Whether the scan ran.** `anchore_image.malware_scan_status` takes one of three values from the read:
+
+- `ran`: at least one entry says `enabled` is true, and every entry says true or false.
+- `not_enabled`: there is at least one entry and every entry says `enabled` is false.
+- `unknown`: the read answered and did not say: no entry, or an entry with no `enabled`.
+
+Only `ran` says the image was scanned. `unknown` and `not_enabled` are never clean, and the status is never worked out from an empty `findings` list or from `metadata`. `malware_scanners` holds the names of the scanners the read reports as enabled, and `malware_last_read_run_id` the run whose read set the two. A run whose malware read fails, or that does not reach it, sends none of the three, so the record keeps what the last answering read said and names that run. All three are null until a run has read the image's malware result.
+
+**The finding.** `anchore_malware_finding` (`anchore.area: finding`): one per match. Its key is `(scanner_key, image_digest, match_key)` and never the run, where `match_key` is the sha256 of the compact JSON array `[file_path, signature]`. The digest keeps the key a fixed length whatever the path holds, the same reason `anchore_finding` has `package_key`; the model refuses a `match_key` that is not the one its two columns derive. `file_path` and `signature` are stored whole and as returned, with `malware_scanner` (the entry's `scanner`) and `record` (the finding entry as returned). A match listed twice in one read is one finding. An entry with no usable path or signature is not stored and is counted.
+
+**The file.** The path is also a node: `computing_core`'s file, keyed `(contained_in, file_path)`, where `contained_in` is the canonical reference of the image host for the digest (`computing_core.references.runner_ref`). The image host and not `anchore_image` is the container, because `anchore_image` is keyed under a scanner: two scanners reading one image must meet on one file. `LOCATED_IN_FILE__anchore` joins the finding to the file, and `computing_core`'s `CONTAINS_FILE` joins the image host to it for navigation. The file carries its two identity fields and nothing guessed. `computing_core`'s `file_path` holds 1024 characters; a longer path gets no file node and no link, is listed in `scopes_not_read` under `malware-file:<digest>:<match_key>`, and is never cut short, because a cut path names another file. A digest that is not a plain sha256 digest names no image host, so its findings have no file either. The finding keeps its whole path in every case.
+
+**The neutral finding.** Each malware finding has a `compliance_core__compliance_finding` beside it, joined by `DETAILS_COMPLIANCE_FINDING__anchore`, carried by the image host and found on it (`req-anchore-neutral`). Its `source_key` is a digest of the word `malware` and the finding's three key values. `compliance_core`'s finding has no field that says what kind of finding it is, so none is written: the name and summary say it in words, and the kind is read through the edge to `anchore_malware_finding`. It concerns no vulnerability record.
+
+**What ends a finding.** The type declares `ENDED_BY = "producer"`: this collector ends it from its own reads, and reconcile never proposes it. Two things end one, and both write `withdrawn`, never `resolved`, for the reason `req-anchore-states-6` gives: an image digest does not change, so a match that left a read left because Anchore's data changed, and Anchore did not say the file was cleaned.
+
+- `not_returned`: a later malware read of the image whose status is `ran` no longer lists the match, and the finding's own scanner is among the scanners that read reports as enabled. A read whose status is `not_enabled` or `unknown`, a read that does not name the finding's scanner as enabled, a read with an entry that could not be stored, a failed read, and a run with identity drift end nothing; each is listed in `scopes_not_read` under `malware-resolution:<digest>` or `malware:<digest>` with why.
+- `not_running` and `target_not_returned`: the image left the running selection or Anchore (`req-anchore-withdrawal`). Its malware findings are withdrawn in the same write as its vulnerability findings, under the same gate. An image that holds only malware findings is an image to withdraw like any other.
+
+A match reported again after it was withdrawn is `current` again. The neutral finding follows its own. The file node is never ended by this collector: the match ending does not say the file is gone.
+
+**What a run says.** One `MALWARE_FINDINGS` line when there is anything to say: findings read, images whose scan ran, file records written, findings with no file, findings withdrawn, and held findings left alone because the read did not say their scanner ran. A malware read that did not return a usable answer is a `MALWARE_NOT_READ` shortfall and the scope ends partial, like an ancestor, policy or VEX read (`req-anchore-run-report-2`). The run counts `malware_findings` and `malware_withdrawn`.
+
+**Dependencies.** `computing_core` 0.18.0 for the keyed file. tap 0.10.0-rc.2 for `ENDED_BY`.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | --- | --- | --- |
+| req-anchore-malware-1 | Whether The Scan Ran | Implemented | `anchore_image.malware_scan_status` is `ran`, `not_enabled` or `unknown` from the entries' `enabled` alone, never from `metadata` or an empty findings list; a failed read keeps the held status and the run that set it, lists `malware:<digest>` as not read and ends the scope partial. | `tests/test_collector_malware.py`. |
+| req-anchore-malware-2 | One Finding Per Match | Implemented | Each listed match is one `anchore_malware_finding` keyed `(scanner_key, image_digest, match_key)`, with its path, signature, scanner and entry as returned; the same match in two runs is one node; an entry with no usable path or signature is not stored. | |
+| req-anchore-malware-3 | The File Node | Implemented | The path is a `computing_core` file keyed by the image host's reference and the path; the same path in two images is two files; a path longer than the file holds has no file node, is listed as not read and is kept whole on the finding. | |
+| req-anchore-malware-4 | What Ends A Finding | Implemented | Only a read whose status is `ran`, naming the finding's scanner as enabled, withdraws an absent match (`not_returned`); `not_enabled`, `unknown`, an unstorable entry and a failed read end nothing and say so; an image that stops running or leaves Anchore takes its malware findings with it; reconcile never proposes the type. | `tests/test_collector_malware.py`, `tests/test_collector_withdrawal.py`. |
+| req-anchore-malware-5 | The Neutral Finding | Implemented | Each malware finding has a neutral finding beside it, joined by `DETAILS_COMPLIANCE_FINDING__anchore`, carried by and found on the image host, with no classifier field and no vulnerability record; it is withdrawn with its own. | |
+
 ### The Scope Walk
 ----
 RID: `req-anchore-scope-walk`
@@ -607,7 +656,7 @@ How Anchore's vulnerability results become Anchore-owned nodes. Each holds what 
 #### Implementation
 
 - `anchore_scanner` (`anchore.area: run`): one per Anchore instance and account, with `scanner_key` the envelope's `instance_name` and the configuration's account together, so two accounts on one instance are two scanners and one instance reached at another address is one (anchore-tap#106). `api_root` records where it was last reached: the lower-cased host, the port unless the default, and the path of `base_url` as configured. The API root and the reported version are facts on the scanner, not part of its key.
-- `anchore_scan_run` (`anchore.area: run`): one per collection, carrying the probe results, the self-test verdict and the lists of scopes not read, with `RUN_OF_SCANNER__anchore` to its scanner.
+- `anchore_scan_run` (`anchore.area: run`): one per collection, carrying the probe results, the self-test verdict and the lists of scopes not read, with `RUN_OF_SCANNER__anchore` to its scanner. It is a run-minted type (`req-tap-cares-run-id`): its key is `(scanner_key, tap_run_id)`, where `tap_run_id` is core's field, the id of the collection job that wrote it, stamped by core when the run submits. The collector sends no run id of its own. `last_seen_run_id` on a finding, a malware finding, a policy evaluation and a VEX annotation holds the same id as text, taken from the run's configuration (`collection_job_entity_id`) because the collector needs it before the run record is written. The run record is the run's last write, after the image writes and any withdrawals: core stamps every write of a job with the same id whichever write carries the run record, so a withdrawal written before it names the run that the record, once written, is.
 - `anchore_finding` (`anchore.area: finding`): one per assertion. Its key is `(scanner_key, vulnerability_id, target_kind, target_key, package_key)` and never the run. The `vulnerability_id` is the identifier Anchore reports, stored as returned, with no choice between CVE and other identifiers and no alias resolution. For an image the target key is the image host's key; for a repository source it is the source's Anchore id within the scanner, and v0 has no source node, so a source finding attaches to the package it concerns and to the source's `sbom_document`, not to a source node. Whether a source finding can name an image is unobserved. The scanner is in the key so that two Anchore instances or accounts reporting the same assertion are two findings, and one instance's successful read can never resolve a finding another still reports.
 - The finding's fields are those Anchore's vulnerability record carries, documented in the vendor file and unobserved: `severity` as the string Anchore returns, with no enum, no case change and no mapping; `fix` and `suggested_fix_version` as returned; `fix_observed_at`; `will_not_fix`; `is_kev` and `epss`, each from the entry's top level where it carries one and otherwise from its `nvd_data` entries (an instance may fill only those: `is_kev` is then true if any entry says true, false if one says false and none true, and null if none says; `epss` is then every entry's `epss` object, in order, none chosen; anchore-tap#136); `epss`, `nvd_data` and `vendor_data` as the lists Anchore returns, each entry kept with its source, its Primary or Secondary marker and its scores, none chosen over another; and `annotation_status`. Whether a list is stored as a JSON column or as child nodes is decided from recorded responses, and until then it is a JSON column. A response field the contract extract does not name is not stored in v0; whether to keep unnamed fields is decided from recorded responses. An absent field is `null`, an observed-empty list is `[]`.
 - `state` is `current` or `withdrawn` (`req-anchore-states-6`; `resolved` only on rows earlier versions wrote), with the run that last saw the finding, and `withdrawal_reason` and `withdrawn_at` while withdrawn.
@@ -1122,7 +1171,7 @@ This section is how the target is measured. It is generated from three committed
 
 <!-- coverage:begin (generated by tap_plugin.anchore.contract.coverage; do not edit by hand) -->
 
-Anchore's API (the committed vendor file) has 247 reads. 21 are landed, 51 are planned and 175 are excluded. The target is hit when none is planned.
+Anchore's API (the committed vendor file) has 247 reads. 22 are landed, 50 are planned and 175 are excluded. The target is hit when none is planned.
 
 **Planned: not yet read.**
 
@@ -1160,7 +1209,6 @@ Anchore's API (the committed vendor file) has 247 reads. 21 are landed, 51 are p
 | `/images/{image_digest}/content/files` | every file of every image: very large; how to land it is undecided |
 | `/images/{image_digest}/content/java` |  |
 | `/images/{image_digest}/content/licenses` |  |
-| `/images/{image_digest}/content/malware` |  |
 | `/images/{image_digest}/content/{content_type}` |  |
 | `/images/{image_digest}/metadata/{metadata_type}` |  |
 | `/images/{image_digest}/stig` |  |
@@ -1182,7 +1230,7 @@ Anchore's API (the committed vendor file) has 247 reads. 21 are landed, 51 are p
 
 **Landed: the collector reads it.**
 
-`/account`, `/ecs-containers`, `/ecs-services`, `/ecs-tasks`, `/images`, `/images/{image_digest}`, `/images/{image_digest}/ancestors`, `/images/{image_digest}/check`, `/images/{image_digest}/sboms/cyclonedx-json`, `/images/{image_digest}/sboms/native-json`, `/images/{image_digest}/sboms/spdx-json`, `/images/{image_digest}/vuln-annotations`, `/images/{image_digest}/vuln/{vuln_type}`, `/inventories`, `/kubernetes-containers`, `/kubernetes-namespaces`, `/kubernetes-nodes`, `/kubernetes-pods`, `/status`, `/system`, `/system/feeds`.
+`/account`, `/ecs-containers`, `/ecs-services`, `/ecs-tasks`, `/images`, `/images/{image_digest}`, `/images/{image_digest}/ancestors`, `/images/{image_digest}/check`, `/images/{image_digest}/content/malware`, `/images/{image_digest}/sboms/cyclonedx-json`, `/images/{image_digest}/sboms/native-json`, `/images/{image_digest}/sboms/spdx-json`, `/images/{image_digest}/vuln-annotations`, `/images/{image_digest}/vuln/{vuln_type}`, `/inventories`, `/kubernetes-containers`, `/kubernetes-namespaces`, `/kubernetes-nodes`, `/kubernetes-pods`, `/status`, `/system`, `/system/feeds`.
 
 **Excluded, by reason.**
 
@@ -1353,6 +1401,7 @@ Core carries one event time for every row: when the thing happened or held in th
 | `anchore_vex_annotation` | interval, no end | `annotation_created_at` | `created` | When Anchore says the annotation was created. A withdrawn annotation is a state, and Anchore gives no time for it. `annotation_updated_at` is Anchore editing its record. |
 | `anchore_scan_run` | interval | `started_at` to `finished_at` | `occurred` | The run is itself an event with a start and a finish. These are the run's own times, taken from the collector's clock, and are not offered as the collection time of any other object. |
 | `anchore_scanner` | none, stated | | | Anchore gives no time at which a deployment came to exist. |
+| `anchore_malware_finding` | none, stated | | | Anchore's malware result carries no time for a match. |
 
 Every one of these fields is either a date-time column the collector fills from a parsed, zoned time, or, for `detected_at`, Anchore's text as returned. Where Anchore's text carries no zone or does not parse, core leaves the event time empty and warns; the typed field keeps what Anchore sent, and the collector does not repair it (`req-anchore-record`).
 
@@ -1433,6 +1482,7 @@ A design-time catalog, superseded by the manifest once the plugin ships.
 | Asset | `anchore__anchore_asset` | Anchore-specific | A named, typed thing in a version that references an image or an SBOM. |
 | VEX Annotation | `anchore__anchore_vex_annotation` | Anchore-specific | One type for both scopes; a vulnerability status statement. |
 | Runtime Image | `anchore__anchore_runtime_image` | Anchore-specific | An image in use in a context, with its last-seen times. |
+| Malware Finding | `anchore__anchore_malware_finding` | Anchore-specific | One signature match at one path in one image, as Anchore's malware scan returned it. |
 
 ## Edge types
 
@@ -1446,7 +1496,8 @@ A design-time catalog, superseded by the manifest once the plugin ships.
 | `ANNOTATES_IMAGE__anchore` | VEX annotation → image host | none | Image scope. |
 | `ANNOTATES_VERSION__anchore` | VEX annotation → version | none | Application-version scope. |
 | `RUN_OF_SCANNER__anchore` | scan run → scanner | none | Which instance and account a run read. |
-| `FOUND_ON_IMAGE__anchore` | finding → image host | none | The image a finding concerns. |
+| `FOUND_ON_IMAGE__anchore` | finding or malware finding → image host | none | The image a finding concerns. |
+| `LOCATED_IN_FILE__anchore` | malware finding → file | none | The `computing_core` file at the path the match names, in the image scanned. One file per finding. |
 | `FOUND_IN_PACKAGE__anchore` | finding → package | none | The package a finding concerns. |
 | `FOUND_IN_SBOM__anchore` | finding → sbom_document | none | The SBOM a source finding concerns. |
 | `ABOUT_VULNERABILITY__anchore` | VEX annotation or finding → vulnerability | none | Links to the shared vulnerability record with exactly that identifier. A finding's record is created when absent (`req-anchore-neutral`); an annotation creates none. |

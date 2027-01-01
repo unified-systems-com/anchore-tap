@@ -2017,7 +2017,7 @@
             "definition": {
               "query": [
                 "MATCH (r:anchore__anchore_scan_run)",
-                "RETURN r.entity_id AS id, r.data.run_id AS run, r.data.started_at AS started, r.data.finished_at AS finished, r.data.selftest_verdict AS selftest, r.data.reported_version AS version, r.data.images_listed AS listed, r.data.images_selected AS selected, r.data.images_out_of_scope AS out_of_scope, r.data.scopes_read AS read, r.data.scopes_not_read AS not_read, r.data.inventory_stale AS stale",
+                "RETURN r.entity_id AS id, r.data.tap_run_id AS run, r.data.started_at AS started, r.data.finished_at AS finished, r.data.selftest_verdict AS selftest, r.data.reported_version AS version, r.data.images_listed AS listed, r.data.images_selected AS selected, r.data.images_out_of_scope AS out_of_scope, r.data.scopes_read AS read, r.data.scopes_not_read AS not_read, r.data.inventory_stale AS stale",
                 "ORDER BY started DESC"
               ]
             }

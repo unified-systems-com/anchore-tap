@@ -69,7 +69,7 @@ class TestEvaluations:
         assert (failed.scanner_key, failed.image_digest, failed.policy_id) == (KEY, DIGEST, "policy-1")
         assert (failed.status, failed.final_action, failed.final_action_reason, failed.number_of_findings) == ("fail", "stop", "policy_evaluation", 3)
         assert (failed.comparison_image_digest, failed.image_allowlisted, failed.image_denylisted) == (BASE, False, False)
-        assert failed.evaluation_time.isoformat().startswith("2026-11-10T12:00:00") and failed.last_seen_run_id == run().run_id
+        assert failed.evaluation_time.isoformat().startswith("2026-11-10T12:00:00") and failed.last_seen_run_id == str(run().tap_run_id)
         assert failed.record == instance.policy[(DIGEST, TAG)]
         assert (got[OTHER_TAG].status, got[OTHER_TAG].final_action) == ("pass", "go")
         host = Host.objects.get(stable_id=DIGEST)

@@ -93,7 +93,7 @@ class AnchorePolicyEvaluation(BaseModel):
     )
     image_allowlisted = models.BooleanField(null=True, blank=True, default=None, help_text="Anchore's image_allowlisted as returned.")
     image_denylisted = models.BooleanField(null=True, blank=True, default=None, help_text="Anchore's image_denylisted as returned.")
-    last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run that last read this evaluation.")
+    last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run that last read this evaluation: the id of its collection job, which is the scan run's tap_run_id, as text.")
     record = models.JSONField(
         null=True,
         blank=True,
