@@ -701,7 +701,11 @@ def malware_read(body: Any, scanner_key: str, digest: str, run_id: str, ref_pref
         if entry.get("enabled") is True and scanner is not None:
             names.add(scanner)
         findings = entry.get("findings")
-        for item in findings if isinstance(findings, list) else []:
+        if not isinstance(findings, list):
+            # An entry that does not list its findings did not say it has none: counted, so absence ends nothing.
+            out.skipped_entries += 1
+            continue
+        for item in findings:
             path, signature = (item.get("path"), item.get("signature")) if isinstance(item, dict) else (None, None)
             if not (isinstance(path, str) and path and isinstance(signature, str) and signature):
                 out.skipped_entries += 1

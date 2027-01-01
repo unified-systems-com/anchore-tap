@@ -1723,7 +1723,8 @@ class AnchoreCollector(CollectorBase):
         unobserved = 0
         for number, row in enumerate(absent):
             # Absence is an observation only from a scan that ran, by the scanner that made the match.
-            if not ran or (row.malware_scanner is not None and row.malware_scanner not in result.scanners):
+            # A match whose scanner was not named cannot be tied to a scanner that ran, so absence never ends it.
+            if not ran or row.malware_scanner is None or row.malware_scanner not in result.scanners:
                 unobserved += 1
                 continue
             gone = decompose.withdrawn_malware_node(row, f"{ref}:r{number}", started.isoformat(), decompose.NOT_RETURNED)

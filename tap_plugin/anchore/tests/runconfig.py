@@ -17,12 +17,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tap_plugin.anchore import credential as cred
-
 from tap.runtime_secrets import SecretEnvelope
 from tap_cares.collectors.config import CollectorConfig
 from tap_cares.run_context import CollectionContext
 from tap_cares.run_lifecycle import stamp_run_minted
+
+from tap_plugin.anchore import credential as cred
 
 ENVELOPE_FIELDS = ("instance_name", "base_url", "scheme", "ca_bundle", "username", "password", "key", "token")
 #: What a test means by leaving a setting out: the values the plugin used before run configurations. An
