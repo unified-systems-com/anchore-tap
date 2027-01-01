@@ -8,6 +8,9 @@ from tap_grid.event_time import Interval
 from tap_grid.models import BaseModel
 
 _STR_OR_NULL = {"type": ["string", "null"]}
+#: What a malware content read says about the scan itself (req-anchore-malware-1). Only ``ran`` says the image was scanned.
+MALWARE_RAN, MALWARE_NOT_ENABLED, MALWARE_UNKNOWN = "ran", "not_enabled", "unknown"
+MALWARE_SCAN_STATUSES = [MALWARE_RAN, MALWARE_NOT_ENABLED, MALWARE_UNKNOWN]
 
 
 class AnchoreImage(BaseModel):
@@ -50,6 +53,9 @@ class AnchoreImage(BaseModel):
         "created_at": _STR_OR_NULL,
         "last_updated": _STR_OR_NULL,
         "record": {"type": ["object", "null"]},
+        "malware_scan_status": {"type": ["string", "null"], "enum": [*MALWARE_SCAN_STATUSES, None]},
+        "malware_scanners": {"type": ["array", "null"], "items": {"type": "string"}},
+        "malware_last_read_run_id": _STR_OR_NULL,
     }
     FIELD_VALIDATION_SCHEMA: ClassVar[dict[str, Any]] = {
         name: {"validation": "jsonschema", "schema": schema}
@@ -74,6 +80,19 @@ class AnchoreImage(BaseModel):
         blank=True,
         default=None,
         help_text="The image's entry in Anchore's image list exactly as returned, every key kept. Source: GET /images. Null on a row written before this was recorded.",
+    )
+    malware_scan_status = models.CharField(
+        max_length=16,
+        null=True,
+        blank=True,
+        default=None,
+        help_text="What the last malware content read of this image said about the scan itself: ran (a scanner reports it is enabled), not_enabled (every scanner reports it is not), unknown (the read answered but did not say). Null when no run has read it. Only ran says the image was scanned; unknown and not_enabled are never clean.",
+    )
+    malware_scanners = models.JSONField(
+        null=True, blank=True, default=None, help_text="The names of the malware scanners that read reported as enabled, as returned, sorted; [] when none, null when no run has read it."
+    )
+    malware_last_read_run_id = models.CharField(
+        max_length=64, null=True, blank=True, default=None, help_text="The run whose malware content read set the two fields above: the id of its collection job, as text. Null when no run has read it."
     )
 
     class Meta(BaseModel.Meta):

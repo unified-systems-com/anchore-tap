@@ -150,6 +150,9 @@ _LABELS = frozenset(
     {
         "ancestors",
         "annotations",
+        "malware",
+        "malware-file",
+        "malware-resolution",
         "base",
         "create",
         "ecs",

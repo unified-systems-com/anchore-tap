@@ -1,9 +1,10 @@
 {
   "slug": "FOUND_ON_IMAGE__anchore",
   "name": "Found On Image",
-  "description": "An Anchore finding concerns the container image host whose digest Anchore scanned. Written only when that host exists; the plugin does not create it here.",
+  "description": "An Anchore finding, or an Anchore malware finding, concerns the container image host whose digest Anchore scanned. Written only when the digest names an image host.",
   "sources": [
-    "anchore__anchore_finding"
+    "anchore__anchore_finding",
+    "anchore__anchore_malware_finding"
   ],
   "targets": [
     "computing_core__host"

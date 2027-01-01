@@ -83,7 +83,7 @@ class TestRunScopeFields:
             RUN,
             {
                 "scanner_key": SCANNER_KEY,
-                "run_id": "r1",
+                "tap_run_id": "0192f0a0-0000-7000-8000-000000000001",
                 "settings": settings,
                 "images_listed": 40,
                 "images_selected": 3,
@@ -97,9 +97,9 @@ class TestRunScopeFields:
         assert (run.images_not_in_anchore, run.inventory_stale) == (1, 12)
 
     def test_they_are_null_until_a_run_gets_that_far(self):
-        run = _create(RUN, {"scanner_key": SCANNER_KEY, "run_id": "r2"})
+        run = _create(RUN, {"scanner_key": SCANNER_KEY, "tap_run_id": "0192f0a0-0000-7000-8000-000000000002"})
         assert run.settings is None
         assert run.images_listed is None and run.inventory_stale is None
 
     def test_a_negative_count_is_refused(self):
-        assert not create_node(RUN, {"scanner_key": SCANNER_KEY, "run_id": "r3", "images_listed": -1}).success
+        assert not create_node(RUN, {"scanner_key": SCANNER_KEY, "tap_run_id": "0192f0a0-0000-7000-8000-000000000003", "images_listed": -1}).success

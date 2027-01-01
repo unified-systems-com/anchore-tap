@@ -104,7 +104,7 @@ class AnchoreVexAnnotation(BaseModel):
     annotation_version = models.PositiveIntegerField(null=True, blank=True, default=None, help_text="Anchore's version number of the annotation. Null when not returned.")
     annotation_created_at = models.DateTimeField(null=True, blank=True, default=None, help_text="When Anchore says the annotation was created; null when not returned or unreadable.")
     annotation_updated_at = models.DateTimeField(null=True, blank=True, default=None, help_text="When Anchore says the annotation was last updated; null when not returned or unreadable.")
-    last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run that last read this annotation.")
+    last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run that last read this annotation: the id of its collection job, which is the scan run's tap_run_id, as text.")
     record = models.JSONField(null=True, blank=True, default=None, help_text="The annotation exactly as Anchore returned it, its package scope included. Source: GET /images/{image_digest}/vuln-annotations.")
 
     class Meta(BaseModel.Meta):

@@ -12,7 +12,6 @@ Reads no grid and no network; it needs Django only for the model classes it read
 import hashlib
 import json
 import re
-import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,12 +19,15 @@ import jsonschema
 from django.db import models as dj_models
 
 from tap_plugin.computing_core import key_dimensions
+from tap_plugin.computing_core.models.file import File
 from tap_plugin.computing_core.models.host import Host
+from tap_plugin.computing_core.references import runner_ref
 from tap_plugin.computing_core.models.sbom_document import SbomDocument
 
 from tap_plugin.anchore import keys, scope
 from tap_plugin.anchore.models.finding import AnchoreFinding, package_key_for
-from tap_plugin.anchore.models.image import AnchoreImage
+from tap_plugin.anchore.models.image import MALWARE_NOT_ENABLED, MALWARE_RAN, MALWARE_UNKNOWN, AnchoreImage
+from tap_plugin.anchore.models.malware_finding import AnchoreMalwareFinding, match_key_for
 from tap_plugin.anchore.models.policy_evaluation import AnchorePolicyEvaluation
 from tap_plugin.anchore.models.runtime_image import AnchoreRuntimeImage
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
@@ -641,7 +643,7 @@ def withdrawn_node(row: AnchoreFinding, ref: str, withdrawn_at: str, reason: str
 
 
 #: The run counter each closing row of this plugin's own types was counted under when it was staged.
-CLOSING_COUNTERS = {"anchore__anchore_finding": "withdrawn", "anchore__anchore_vex_annotation": "vex_withdrawn", "anchore__anchore_policy_evaluation": "policy_superseded"}
+CLOSING_COUNTERS = {"anchore__anchore_finding": "withdrawn", "anchore__anchore_malware_finding": "malware_withdrawn", "anchore__anchore_vex_annotation": "vex_withdrawn", "anchore__anchore_policy_evaluation": "policy_superseded"}
 
 
 def closes(node: dict[str, Any]) -> bool:
@@ -656,18 +658,121 @@ def closes(node: dict[str, Any]) -> bool:
     return fields.get("state") in (WITHDRAWN, SUPERSEDED)
 
 
+@dataclass
+class MalwareRead:
+    """What one image's malware content response said: about the scan, and each match it listed."""
+
+    #: ran, not_enabled or unknown (req-anchore-malware-1).
+    status: str = MALWARE_UNKNOWN
+    #: The scanners the response reports as enabled, as named, sorted.
+    scanners: list[str] = field(default_factory=list)
+    nodes: list[dict[str, Any]] = field(default_factory=list)
+    seen_keys: set[str] = field(default_factory=set)
+    #: Entries that could not be stored: not an object, or no usable path or signature.
+    skipped_entries: int = 0
+    duplicate_entries: int = 0
+
+
+def malware_read(body: Any, scanner_key: str, digest: str, run_id: str, ref_prefix: str) -> MalwareRead:
+    """The malware findings of one image, and what the response says about the scan itself.
+
+    The response lists one entry per malware scanner, each with ``enabled`` and its ``findings``.
+    The scan ran when an entry says ``enabled`` is true; it is not enabled when every entry says
+    false; anything else (no entry, or an entry that does not say) is unknown. Nothing is read
+    from ``metadata``, and a status is never inferred from an empty findings list: unknown is not
+    clean. Every match listed is stored whatever its entry says about ``enabled``.
+    """
+    out = MalwareRead()
+    entries = body.get("content") if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        return out
+    stated = [entry.get("enabled") for entry in entries if isinstance(entry, dict)]
+    if not stated or len(stated) != len(entries) or not all(isinstance(flag, bool) for flag in stated):
+        out.status = MALWARE_UNKNOWN
+    else:
+        out.status = MALWARE_RAN if any(stated) else MALWARE_NOT_ENABLED
+    limit = AnchoreMalwareFinding._meta.get_field("malware_scanner").max_length
+    names: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        scanner = entry.get("scanner")
+        scanner = scanner if isinstance(scanner, str) and 0 < len(scanner) <= limit else None
+        if entry.get("enabled") is True and scanner is not None:
+            names.add(scanner)
+        findings = entry.get("findings")
+        if not isinstance(findings, list):
+            # An entry that does not list its findings did not say it has none: counted, so absence ends nothing.
+            out.skipped_entries += 1
+            continue
+        for item in findings:
+            path, signature = (item.get("path"), item.get("signature")) if isinstance(item, dict) else (None, None)
+            if not (isinstance(path, str) and path and isinstance(signature, str) and signature):
+                out.skipped_entries += 1
+                continue
+            key = match_key_for(path, signature)
+            if key in out.seen_keys:
+                out.duplicate_entries += 1
+                continue
+            out.seen_keys.add(key)
+            fields: dict[str, Any] = {
+                "scanner_key": scanner_key,
+                "image_digest": digest,
+                "match_key": key,
+                "file_path": path,
+                "signature": signature,
+                "malware_scanner": scanner,
+                "state": CURRENT,
+                "last_seen_run_id": run_id,
+                # A match reported again after it was withdrawn is current again, and says so.
+                "withdrawal_reason": None,
+                "withdrawn_at": None,
+                "record": item,
+            }
+            out.nodes.append(envelope(f"{ref_prefix}:{len(out.nodes)}", AnchoreMalwareFinding, f"{signature} · {path}", fields))
+    out.scanners = sorted(names)
+    return out
+
+
+def withdrawn_malware_node(row: AnchoreMalwareFinding, ref: str, withdrawn_at: str, reason: str) -> dict[str, Any]:
+    """A previously current malware finding, withdrawn for the reason the caller states: every field re-sent as stored, with only the state, the reason and the time changed."""
+    fields = {name: getattr(row, name) for name in AnchoreMalwareFinding.FIELD_CRUD_SCHEMA}
+    fields["state"] = WITHDRAWN
+    fields["withdrawal_reason"] = reason
+    fields["withdrawn_at"] = withdrawn_at
+    return envelope(ref, AnchoreMalwareFinding, row.get_name(), fields)
+
+
+#: The longest path computing_core's file can hold; a longer one names no file node (computing-core-tap#177).
+MAX_FILE_PATH = File._meta.get_field("file_path").max_length
+
+
+def image_ref(digest: str) -> str:
+    """The canonical reference of the image host for a digest: what a file in that image is ``contained_in``."""
+    return runner_ref(Host.ENTITY_TYPE, host_key(digest))
+
+
+def file_key(digest: str, path: str) -> dict[str, str]:
+    """computing_core's file key for a path in an image: the image host's reference and the path."""
+    return {"contained_in": image_ref(digest), "file_path": path}
+
+
+def file_node(ref: str, digest: str, path: str) -> dict[str, Any]:
+    """The file at a path in an image: computing_core's file, holding its identity and nothing guessed."""
+    return envelope(ref, File, path, file_key(digest, path))
+
+
 def scanner_node(ref: str, instance_name: str, api_root: str, account: str, scanner_key: str, version: str | None) -> dict[str, Any]:
     fields = {"scanner_key": scanner_key, "instance_name": instance_name, "api_root": api_root, "account": account, "reported_version": version}
     return envelope(ref, AnchoreScanner, f"{instance_name} · {account}", fields)
 
 
 def scan_run_node(ref: str, scanner_key: str, run_id: str, **observed: Any) -> dict[str, Any]:
-    fields: dict[str, Any] = {"scanner_key": scanner_key, "run_id": run_id, **observed}
+    """The run record. ``run_id`` names it for display only: the node carries no run id of its own,
+    because core stamps ``tap_run_id`` when the run submits it (req-tap-cares-run-id)."""
+    fields: dict[str, Any] = {"scanner_key": scanner_key, **observed}
     unknown = set(observed) - set(AnchoreScanRun.FIELD_CRUD_SCHEMA)
     if unknown:
         raise ValueError(f"not scan run fields: {sorted(unknown)}")
     return envelope(ref, AnchoreScanRun, f"run {run_id}", fields)
 
-
-def new_run_id() -> str:
-    return uuid.uuid4().hex

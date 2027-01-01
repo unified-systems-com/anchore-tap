@@ -17,10 +17,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tap_plugin.anchore import credential as cred
-
 from tap.runtime_secrets import SecretEnvelope
 from tap_cares.collectors.config import CollectorConfig
+from tap_cares.run_context import CollectionContext
+from tap_cares.run_lifecycle import stamp_run_minted
+
+from tap_plugin.anchore import credential as cred
 
 ENVELOPE_FIELDS = ("instance_name", "base_url", "scheme", "ca_bundle", "username", "password", "key", "token")
 #: What a test means by leaving a setting out: the values the plugin used before run configurations. An
@@ -102,3 +104,19 @@ def config(key: str | None = None, *, settings: dict[str, Any] | None = None, se
         settings=settings,
         secret_ref=secret_ref if secret_ref is not None else f"{cred.SCOPE}:{key}",
     )
+
+
+class JoblessContext(CollectionContext):
+    """A bare context (``run=None``) that stamps the run id as a real run does.
+
+    The scan run is a run-minted type: inside a run core fills its ``tap_run_id`` with the job's id at
+    submit (req-tap-cares-run-id). A bare context has no job and stamps nothing, so the run record would
+    be refused for the missing field. This one applies core's own stamp, with the job id its configuration
+    carries, before handing the document on; nothing else differs. ``test_collector_run_minted`` drives a
+    real run through core and shows core's stamp itself.
+    """
+
+    def submit_grift(self, document: Any, *args: Any, **kwargs: Any) -> Any:
+        issues = stamp_run_minted(document, self.config.collection_job_entity_id)
+        assert not issues, issues
+        return super().submit_grift(document, *args, **kwargs)

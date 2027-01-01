@@ -76,7 +76,11 @@ class Instance:
         self.policy: dict[tuple[str, str], object] = {}
         #: VEX annotation entries by digest; an int answers with that status.
         self.vex: dict[str, object] = {}
+        #: The malware content entries by digest; an int answers with that status. An image a test says nothing
+        #: about answers as an instance with malware scanning off: one scanner, not enabled, no findings.
+        self.malware: dict[str, object] = {}
         for digest in (DIGEST, OTHER):
+            self.transport.routes[f"/images/{digest}/content/malware"] = self._malware(digest)
             self.transport.routes[f"/images/{digest}/ancestors"] = self._ancestors(digest)
             self.transport.routes[f"/images/{digest}/check"] = self._check(digest)
             self.transport.routes[f"/images/{digest}/vuln-annotations"] = self._vex(digest)
@@ -115,6 +119,13 @@ class Instance:
             if digest in self.base and "base_digest=auto" in str(request.url):
                 body["base_digest"] = self.base[digest]
             return response(200, body)
+
+        return answer
+
+    def _malware(self, digest):
+        def answer(request):
+            body = self.malware.get(digest, [{"enabled": False, "findings": [], "metadata": {}, "scanner": "clamav"}])
+            return response(body, {"detail": "boom"}) if isinstance(body, int) else response(200, {"content": body, "content_type": "malware", "image_digest": digest})
 
         return answer
 
@@ -164,7 +175,7 @@ def secrets(tmp_path, monkeypatch):
 def run_against(monkeypatch, instance: Instance, config=None) -> CollectionContext:
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
     config = config if config is not None else runconfig.config()
-    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
+    ctx = runconfig.JoblessContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
     AnchoreCollector(config).run(ctx)
     return ctx
 
@@ -181,13 +192,13 @@ class TestFirstRun:
         assert scanner.scanner_key == KEY and scanner.reported_version == "5.1.0"
         run = AnchoreScanRun.objects.get()
         assert run.scanner_key == KEY and run.selftest_verdict == "pass"
-        assert run.scopes_read[:2] == ["source:images", f"image:{DIGEST}"] and len(run.scopes_read) == 10 and f"vex:{DIGEST}" in run.scopes_read and run.scopes_not_read == []
+        assert run.scopes_read[:2] == ["source:images", f"image:{DIGEST}"] and len(run.scopes_read) == 11 and f"vex:{DIGEST}" in run.scopes_read and f"malware:{DIGEST}" in run.scopes_read and run.scopes_not_read == []
         assert run.scopes_read[-3:] == ["source:inventories", "source:ecs-containers", "create:kubernetes"]
         assert run.status == {"version": "5.1.0", "up": True} and isinstance(run.feeds, list)
         found = findings()
         assert set(found) == {("CVE-2024-0001", DIGEST), ("CVE-2024-0002", DIGEST)}
         high, low = found[("CVE-2024-0001", DIGEST)], found[("CVE-2024-0002", DIGEST)]
-        assert (high.severity, high.fix, high.state, high.last_seen_run_id) == ("High", "1.2.3", "current", run.run_id)
+        assert (high.severity, high.fix, high.state, high.last_seen_run_id) == ("High", "1.2.3", "current", str(run.tap_run_id))
         assert high.package_key == package_key_for("libx-1.0", "/usr/lib/libx.so")
         # A key the response did not carry is unobserved: null, never "None" or "".
         assert low.fix is None and high.is_kev is None and high.will_not_fix is None and high.epss is None
@@ -220,13 +231,13 @@ class TestLaterRuns:
         keys = ("scanner_key", "vulnerability_id", "target_kind", "target_key", "package_key")
         assert AnchoreFinding.objects.values(*keys).annotate(n=Count("id")).filter(n__gt=1).count() == 0
         latest = AnchoreScanRun.objects.order_by("-finished_at").first()
-        assert {f.last_seen_run_id for f in AnchoreFinding.objects.all()} == {latest.run_id}
+        assert {f.last_seen_run_id for f in AnchoreFinding.objects.all()} == {str(latest.tap_run_id)}
 
     def test_a_finding_a_successful_read_no_longer_reports_is_withdrawn_not_deleted(self, secrets, monkeypatch):
         """req-anchore-states-6: absent from a successful read is withdrawn, not_returned, never resolved."""
         instance = Instance()
         run_against(monkeypatch, instance)
-        first_run = AnchoreScanRun.objects.get().run_id
+        first_run = str(AnchoreScanRun.objects.get().tap_run_id)
         instance.vulns[DIGEST] = [vuln()]
         run_against(monkeypatch, instance)
         second = AnchoreScanRun.objects.order_by("-finished_at").first()
@@ -524,7 +535,7 @@ class TestPlainHttp:
 def sealed_after(monkeypatch, instance: Instance, config=None):
     """Run once and seal the report as core's close would; a raise is sealed as raised."""
     config = config if config is not None else runconfig.config()
-    ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
+    ctx = runconfig.JoblessContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
     monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
     try:
         AnchoreCollector(config).run(ctx)
@@ -575,7 +586,7 @@ class TestRunReport:
 
         monkeypatch.setattr(CollectionContext, "confirm_account", refuse)
         config = runconfig.config()
-        ctx = CollectionContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
+        ctx = runconfig.JoblessContext(config, collector_class=AnchoreCollector, registry_key="anchore:anchore", run=None)
         instance = Instance()
         monkeypatch.setattr(collector_module, "ReadOnlyClient", lambda credential: ReadOnlyClient(credential, transport=instance.transport, sleep=lambda s: None))
         with pytest.raises(AccountMismatchError):
@@ -651,6 +662,29 @@ class TestThroughCore:
         assert (job.status, job.conclusion) == ("complete", "complete"), job.report
         assert [(s["kind"], s["key"], s["status"]) for s in job.report["scopes"]] == [("account", "acct", "complete")]
         assert len(findings()) == 2
+
+    @pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
+    def test_the_scan_run_is_run_minted_and_the_run_inspection_lists_it(self, secrets, monkeypatch):
+        """req-tap-cares-run-id: core stamps the run record with the job's id, and everything the run saw names the same id."""
+        from tap_cares.runs import is_run_minted
+        from tap_cares.services.run_inspect import inspect_runs
+
+        assert is_run_minted(AnchoreScanRun)
+        job = fired_through_core(monkeypatch, Instance())
+        assert (job.status, job.conclusion) == ("complete", "complete"), job.report
+        # The collector sent no run id; core filled the stamp with the run's id.
+        run = AnchoreScanRun.objects.get()
+        assert run.tap_run_id == job.entity_id and AnchoreScanRun.NATURAL_KEY == ("scanner_key", "tap_run_id")
+        assert {f.last_seen_run_id for f in AnchoreFinding.objects.all()} == {str(job.entity_id)}
+        (inspected,) = inspect_runs(job_id=job.entity_id)
+        assert inspected.run_id == job.entity_id
+        assert inspected.minted_by_type == {"anchore__anchore_scan_run": 1}
+        (node,) = inspected.minted
+        assert node["entity_id"] == str(run.entity_id)
+
+    def test_the_collector_sends_no_run_id_of_its_own(self):
+        node = decompose.scan_run_node("r", KEY, "job-id", scopes_read=[])
+        assert "run_id" not in node["node"] and "tap_run_id" not in node["node"]
 
     def test_an_image_not_read_closes_the_job_partial_and_keeps_what_was_read(self, secrets, monkeypatch):
         instance = Instance(images=[{"image_digest": DIGEST, "analysis_status": "analyzed"}, {"image_digest": OTHER, "analysis_status": "analyzed"}])

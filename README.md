@@ -36,6 +36,36 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to malware scan results and the core run id (tap 0.10.0-rc.2)
+
+This release is a breaking change for the scan run, and it adds one read per image.
+
+**The scan run's key changed.** `anchore_scan_run` was keyed by the scanner and a `run_id` the collector made up. It is now
+keyed by the scanner and `tap_run_id`, core's id of the collection job that wrote it, which core fills in. The `run_id`
+field is gone. `last_seen_run_id` on findings, policy evaluations and VEX annotations holds the same job id as text (36
+characters, with dashes), so a finding's last run is the scan run whose `tap_run_id` is that value, and core's run
+inspection lists the scan run under its job. Anything of yours that reads `run_id` on a scan run, or compares
+`last_seen_run_id` to it, needs `tap_run_id`. Nothing is migrated: tap 0.10 starts on a fresh grid.
+
+**Malware scan results are read.** For every image a run reads it now also reads
+`GET /images/{image_digest}/content/malware`. There is no setting for it.
+
+- Anchore's record of the image says whether a malware scan ran: `malware_scan_status` is `ran`, `not_enabled` or
+  `unknown`. Only `ran` means the image was scanned. `not_enabled` and `unknown` do not mean clean.
+- Each match is an `anchore_malware_finding` with the path and the signature as Anchore returned them, a neutral
+  `compliance_core` finding beside it, and a `computing_core` file node for the path, held by the image.
+- A match is withdrawn (`not_returned`) when a later scan that ran, by the same scanner, no longer reports it, and when
+  its image stops running or leaves Anchore, under the same switches as vulnerability findings (next section). A read
+  that failed, or that does not say the scan ran, ends nothing.
+- A malware read that fails ends the run `partial` with `MALWARE_NOT_READ`, and the image is listed as not read on the
+  scan run. The response shape is taken from Anchore's API description and has not yet been seen on a live instance.
+
+Anchore runs its malware scanner only when it analyzes images itself (centralized analysis) and the scanner is turned on
+there; that is Anchore's configuration, not this plugin's.
+
+This release needs tap 0.10.0-rc.2 or later, computing_core 0.18.0 or later, and, where aws_core is installed, aws_core
+0.12.1 or later.
+
 ## Upgrading to withdrawal of images that stopped running or left Anchore (tap 0.10)
 
 Until this release a finding stayed `current` until a later read of its own image dropped it. The findings of an image that
@@ -125,7 +155,7 @@ and Anchore-native documents are recorded only, and a CycloneDX document over th
 
 ## Upgrading to tap 0.7
 
-The floor is tap 0.10.0-rc.1: the collector declares to core what a run resolves by absence, and every edge type declares at most one live edge per source, both of which core 0.10 requires. The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.17.0 and compliance_core 0.10.0, the first releases of each that run on tap 0.10. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
+The floor is tap 0.10.0-rc.2: a type declares what ends it and the scan run carries core's run id (see the first section above), on top of rc.1, where the collector declares to core what a run resolves by absence and every edge type declares at most one live edge per source. The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.18.0, for the keyed file, and compliance_core 0.10.0, the first release of it that runs on tap 0.10. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
 
 ## Upgrading to tap 0.6
 

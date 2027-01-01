@@ -112,6 +112,7 @@ _SITE_NEUTRAL = "6251"
 _SITE_ACCOUNT_CONFIRMED = "a1cc"
 _SITE_WRITE_REFUSED = "d7e2"
 _SITE_WITHDRAWALS = "3e9a"
+_SITE_MALWARE = "4c1e"
 
 #: The run's one scope is the account its configuration names (TAP convention `account`).
 _SCOPE_KIND = "account"
@@ -233,6 +234,16 @@ class _Scanner:
     vex_unusable: int = 0
     vex_finding_links: int = 0
     vex_withdrawn: int = 0
+    #: Malware findings read, earlier ones withdrawn, images whose malware read said the scan ran, reads that did not
+    #: return a usable answer, file nodes written, and findings with no file node (path too long, or no image host).
+    malware_findings: int = 0
+    malware_withdrawn: int = 0
+    malware_images_scanned: int = 0
+    malware_not_read: int = 0
+    malware_files: int = 0
+    malware_unlinked: int = 0
+    #: Held malware findings left as they were because the read did not say their scanner ran.
+    malware_unobserved: int = 0
     #: Content digests of the documents whose parsed inventory this scanner staged (not merely recorded).
     inventory_documents: set[str] = field(default_factory=set)
     #: SBOMs parsed into inventory, documents whose inventory was staged, rows staged, and findings joined to a package.
@@ -589,7 +600,7 @@ class AnchoreCollector(CollectorBase):
         summary = "; ".join(written)
         self._report.info(_SITE_RUN_FINISHED, "RUN_FINISHED", summary)
         self._report.set_summary(summary)
-        for label in ("findings", "withdrawn", "withdrawn_not_running", "withdrawn_target_not_returned", "images_read", "images_not_read", "images_partly_written", "sboms", "runtime_images", "ecs_links"):
+        for label in ("findings", "withdrawn", "withdrawn_not_running", "withdrawn_target_not_returned", "images_read", "images_not_read", "images_partly_written", "sboms", "runtime_images", "ecs_links", "malware_findings", "malware_withdrawn"):
             self._report.count(label, getattr(scanner, label))
         if self._shortfalls:
             # The first shortfall names the reason; the message lists each, in the order they happened.
@@ -660,7 +671,7 @@ class AnchoreCollector(CollectorBase):
         if unresolved:
             self._refuse(label, unit, f"it points at {len(unresolved)} record(s) no earlier write landed ({unresolved[0][:80]})")
             return _Written(False)
-        batches, closing_from, unsplit = batching.plan(nodes, edges, self._max_rows, store.natural_key_of, decompose.closes)
+        batches, closing_from, unsplit = batching.plan(nodes, edges, self._max_rows, self._key_of, decompose.closes)
         if unsplit is not None:
             self._report.warn(_SITE_BATCHES, "BATCH_NOT_SPLIT", f"The write for {label} held {len(nodes) + len(edges)} row(s) and was written as one batch, over the limit of {self._max_rows}: {unsplit}.")
         document = self._document(batches, label)
@@ -705,9 +716,13 @@ class AnchoreCollector(CollectorBase):
         self._shortfall(_SITE_WRITE_REFUSED, "WRITE_PARTLY_LANDED", f"The write for {label} was refused partway ({why}): {done.landed_text} and stay on the grid; {closing}. The rest was not written.", message_data={"unit": unit, "reason": why, "batches_landed": landed, "batches": len(parts), "read_landed": done.read_landed, "closing_landed": done.closed, "closing": done.closing, "nodes_landed": dict(sorted(rows.items())), "edges_landed": sum(len(part["edges"]) for part in parts[:landed])})
         return done
 
+    def _key_of(self, node: dict[str, Any]) -> dict[str, Any] | None:
+        """A staged node's natural key; the run record's is stated with the job id core stamps on it."""
+        return store.natural_key_of(node, str(self.config.collection_job_entity_id))
+
     def _landed_nodes(self, nodes: list[dict[str, Any]]) -> None:
         for node in nodes:
-            ref, key = node.get("entity", {}).get("ref"), store.natural_key_of(node)
+            ref, key = node.get("entity", {}).get("ref"), self._key_of(node)
             if isinstance(ref, str) and key is not None:
                 self._landed[ref] = dict(key)
             if isinstance(ref, str):
@@ -727,7 +742,9 @@ class AnchoreCollector(CollectorBase):
         sources = shipped_manifest()
         by_id = {s.id: s for s in sources}
         extract = json.loads((_contract_dir() / "extract.json").read_text(encoding="utf-8"))
-        run_id = decompose.new_run_id()
+        # The run is the collection job: its id names the run on everything this run last saw, and core stamps
+        # the same id on the run record as tap_run_id (req-tap-cares-run-id). Text, in the dashed form.
+        run_id = str(self.config.collection_job_entity_id)
         started = datetime.now(UTC)
         previous = store.previous_run(credential.scanner_key)
         out = _Scanner()
@@ -901,7 +918,10 @@ class AnchoreCollector(CollectorBase):
             self._report.info(_SITE_NEUTRAL, "NEUTRAL_FINDINGS", f"{credential.qualified}: {out.neutral_findings} neutral finding(s) written beside Anchore's own; {out.vulnerabilities_created} shared vulnerability record(s) created, {out.vulnerabilities_scored} given Anchore's CVSS score.", message_data={"findings": out.neutral_findings, "vulnerabilities_created": out.vulnerabilities_created, "vulnerabilities_scored": out.vulnerabilities_scored})
         if out.vex_annotations or out.vex_unusable or out.vex_withdrawn:
             self._report.info(_SITE_VEX, "VEX_ANNOTATIONS", f"{credential.qualified}: {out.vex_annotations} VEX annotation(s) read, {out.vex_finding_links} joined to a finding; {out.vex_unusable} could not be stored; {out.vex_withdrawn} earlier annotation(s) marked withdrawn.", message_data={"read": out.vex_annotations, "finding_links": out.vex_finding_links, "unusable": out.vex_unusable, "withdrawn": out.vex_withdrawn})
+        if out.malware_findings or out.malware_withdrawn or out.malware_images_scanned or out.malware_unobserved:
+            self._report.info(_SITE_MALWARE, "MALWARE_FINDINGS", f"{credential.qualified}: {out.malware_findings} malware finding(s) read from {out.malware_images_scanned} image(s) whose malware scan ran; {out.malware_files} file record(s) written, {out.malware_unlinked} finding(s) have none; {out.malware_withdrawn} earlier finding(s) withdrawn, {out.malware_unobserved} left as they were because the read did not say their scanner ran.", message_data={"findings": out.malware_findings, "images_scanned": out.malware_images_scanned, "files": out.malware_files, "unlinked": out.malware_unlinked, "withdrawn": out.malware_withdrawn, "unobserved": out.malware_unobserved})
         for count, site, code, what in (
+            (out.malware_not_read, _SITE_MALWARE, "MALWARE_NOT_READ", "malware scan result(s)"),
             (out.ancestors_not_read, _SITE_BASE_IMAGE, "ANCESTORS_NOT_READ", "ancestor list(s)"),
             (out.policy_not_read, _SITE_POLICY, "POLICY_NOT_READ", "policy evaluation(s)"),
             (out.vex_not_read, _SITE_VEX, "VEX_NOT_READ", "VEX annotation list(s)"),
@@ -1079,6 +1099,14 @@ class AnchoreCollector(CollectorBase):
             out.nodes.append(gone)
             self._vulnerabilities(out, [gone], shared)
             self._neutral(out, [gone], digest, {}, shared)
+        # The image's malware findings leave with its vulnerability findings, for the same reason and in the same
+        # write (req-anchore-malware-4). They are counted apart and are not part of the number this returns.
+        matches = store.current_malware_findings(credential.scanner_key, digest)
+        for index, row in enumerate(matches):
+            gone = decompose.withdrawn_malware_node(row, f"{tag}:wm{number}:{index}", started.isoformat(), reason)
+            out.nodes.append(gone)
+            self._malware_neutral(out, [gone], digest)
+        out.malware_withdrawn += len(matches)
         # Counted as staged; a write refused partway takes back the ones that did not land.
         before = out.withdrawn
         out.withdrawn += len(rows)
@@ -1099,6 +1127,8 @@ class AnchoreCollector(CollectorBase):
         # Anchore's own record of the image comes from the list already read, so it is written
         # whether or not the image's findings can be read this run (req-anchore-image-1).
         self._image_record(credential, image, digest, f"{tag}:i{index}", out, shared)
+        # The record staged just above: the malware read, when it answers, says on it whether the scan ran.
+        record = next(node for node in reversed(out.nodes) if node["entity"]["ref"] == f"{tag}:i{index}")
         if deadline is not None and _monotonic() >= deadline:
             # Out of time: not read is never clean, so each image left is named and nothing of it is withdrawn.
             not_read.append({"scope": scope, "reason": f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"})
@@ -1176,6 +1206,7 @@ class AnchoreCollector(CollectorBase):
         self._link_sbom(out, result.nodes, sbom)
         self._neutral(out, result.nodes, digest, joined, shared)
         self._vex(client, credential, extract, by_id["image_vuln_annotations"], digest, run_id, f"{tag}:x{index}", out, result.nodes, sbom.keys, read, not_read, shared)
+        self._malware(client, credential, extract, by_id.get("image_malware"), digest, run_id, f"{tag}:m{index}", out, record, read, not_read, started, deadline)
         tally.dropped.extend(result.dropped_fields)
         tally.skipped += result.skipped_entries
         tally.duplicates += result.duplicate_entries
@@ -1629,6 +1660,103 @@ class AnchoreCollector(CollectorBase):
                     out.nodes.append(decompose.withdrawn_vex_node(row, f"{ref}:w{number}"))
                     out.vex_withdrawn += 1
         read.append(scope)
+
+    def _malware(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source | None, digest: str, run_id: str, ref: str, out: _Scanner, record: dict[str, Any], read: list[str], not_read: list[dict[str, str]], started: datetime, deadline: float | None) -> None:
+        """Read Anchore's malware scan result for an image (req-anchore-malware).
+
+        One read per image read, where the committed contract offers the path. The image record says
+        whether the scan ran, each match becomes a finding, and a held finding a scan that ran no longer
+        reports is withdrawn. A read that fails, or does not say the scan ran, ends nothing: unknown
+        and not enabled are never clean.
+        """
+        if source is None:
+            return
+        scope = f"malware:{digest}"
+        if deadline is not None and _monotonic() >= deadline:
+            not_read.append({"scope": scope, "reason": f"not read: the run reached its {credential.settings.max_run_minutes}-minute limit (limits.run_time); its malware findings were left as they were"})
+            return
+        body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest))
+        if failure is not None or not isinstance(body, dict) or not isinstance(body.get("content"), list):
+            why = failure.reason if failure is not None else "the response held no content list"
+            not_read.append({"scope": scope, "reason": f"{why}; its malware findings were left as they were"})
+            out.malware_not_read += 1
+            return
+        result = decompose.malware_read(body, credential.scanner_key, digest, run_id, ref)
+        read.append(scope)
+        record["node"].update(malware_scan_status=result.status, malware_scanners=result.scanners, malware_last_read_run_id=run_id)
+        ran = result.status == decompose.MALWARE_RAN
+        out.malware_images_scanned += ran
+        out.nodes.extend(result.nodes)
+        out.malware_findings += len(result.nodes)
+        image = decompose.OCI_DIGEST.fullmatch(digest) is not None
+        files: dict[str, str] = {}
+        for number, node in enumerate(result.nodes):
+            own_ref, path = node["entity"]["ref"], node["node"]["file_path"]
+            if not image:
+                # No image host can be named for this digest, so there is nothing to hold the file.
+                out.malware_unlinked += 1
+                continue
+            out.edges.append(decompose.edge_to_key(f"{own_ref}:image", "FOUND_ON_IMAGE__anchore", own_ref, "computing_core__host", decompose.host_key(digest)))
+            if len(path) > decompose.MAX_FILE_PATH:
+                # Never cut short: a cut path would name another file. The finding keeps the whole path.
+                not_read.append({"scope": f"malware-file:{digest}:{node['node']['match_key']}", "reason": f"the path is {len(path)} characters, longer than the {decompose.MAX_FILE_PATH} a file record holds; the finding was written with its path and no file record"})
+                out.malware_unlinked += 1
+                continue
+            if path not in files:
+                files[path] = f"{ref}:file{number}"
+                out.nodes.append(decompose.file_node(files[path], digest, path))
+                # Navigation from the image to the file; the file's identity is its own two fields.
+                out.edges.append(decompose.edge_ends(f"{files[path]}:in", "CONTAINS_FILE__computing_core", {"entity_type": "computing_core__host", "key": decompose.host_key(digest)}, {"ref": files[path]}))
+                out.malware_files += 1
+            out.edges.append(decompose.edge(f"{own_ref}:file", "LOCATED_IN_FILE__anchore", own_ref, files[path]))
+        self._malware_neutral(out, result.nodes, digest)
+        absent = [row for row in store.current_malware_findings(credential.scanner_key, digest) if row.match_key not in result.seen_keys]
+        if not absent:
+            return
+        if result.skipped_entries:
+            # An entry that could not be stored may be a match already held, so its absence proves nothing.
+            not_read.append({"scope": f"malware-resolution:{digest}", "reason": f"{result.skipped_entries} entry(ies) could not be stored, so malware findings absent from this read were not withdrawn"})
+            return
+        if self._identity_drift:
+            not_read.append({"scope": f"malware-resolution:{digest}", "reason": "identity drift (the instance was reached at another address): malware findings absent from this read were not withdrawn"})
+            return
+        unobserved = 0
+        for number, row in enumerate(absent):
+            # Absence is an observation only from a scan that ran, by the scanner that made the match.
+            # A match whose scanner was not named cannot be tied to a scanner that ran, so absence never ends it.
+            if not ran or row.malware_scanner is None or row.malware_scanner not in result.scanners:
+                unobserved += 1
+                continue
+            gone = decompose.withdrawn_malware_node(row, f"{ref}:r{number}", started.isoformat(), decompose.NOT_RETURNED)
+            out.nodes.append(gone)
+            self._malware_neutral(out, [gone], digest)
+            out.malware_withdrawn += 1
+        if unobserved:
+            out.malware_unobserved += unobserved
+            not_read.append({"scope": f"malware-resolution:{digest}", "reason": f"{unobserved} held malware finding(s) were not in the read and were left as they were: the read says the scan status is {result.status}" + (f", and the scanners that ran are {', '.join(result.scanners) or 'not named'}" if ran else "")})
+
+    def _malware_neutral(self, out: _Scanner, findings: list[dict[str, Any]], digest: str) -> None:
+        """Write the neutral finding beside each malware finding (req-anchore-malware-5).
+
+        The neutral type has no field that says what kind of finding it is (compliance-core-tap#166), so
+        the kind is read through the edge to Anchore's own record. The image carries it and it is found
+        on the image; a finding something already carries gains no second carrier.
+        """
+        dimensions = store.default_dimensions(neutral.FINDING_TYPE)
+        image = decompose.OCI_DIGEST.fullmatch(digest) is not None
+        carried = store.carriers_of(neutral.SOURCE, {neutral.malware_source_key(node["node"]) for node in findings})
+        for node in findings:
+            fields = node["node"]
+            own_ref = node["entity"]["ref"]
+            ref = f"{own_ref}:n"
+            out.nodes.append(neutral.malware_finding_node(ref, fields, dimensions))
+            out.edges.append(decompose.edge(f"{ref}:details", neutral.DETAILS, own_ref, ref))
+            if image:
+                host = {"entity_type": "computing_core__host", "key": decompose.host_key(digest)}
+                if not carried.get(neutral.malware_source_key(fields)):
+                    out.edges.append(decompose.edge_ends(f"{ref}:carries", neutral.CARRIES, host, {"ref": ref}))
+                out.edges.append(decompose.edge_ends(f"{ref}:found-on", neutral.FOUND_ON, {"ref": ref}, host))
+            out.neutral_findings += 1
 
     def _image_record(self, credential: Credential, image: dict[str, Any], digest: str, ref: str, out: _Scanner, shared: _Shared) -> None:
         """Stage Anchore's record of an image, and give the image's host its name and operating system.

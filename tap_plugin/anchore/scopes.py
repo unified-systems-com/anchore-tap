@@ -48,7 +48,7 @@ def image_digest_of(node: Mapping[str, Any]) -> str | None:
         digest = fields.get("target_key") if fields.get("target_kind") == "image" else None
     elif kind == "anchore_vex_annotation":
         digest = fields.get("scope_id") if fields.get("scope_kind") == "image" else None
-    elif kind in ("anchore_image", "anchore_policy_evaluation", "anchore_runtime_image"):
+    elif kind in ("anchore_image", "anchore_policy_evaluation", "anchore_runtime_image", "anchore_malware_finding"):
         digest = fields.get("image_digest")
     else:
         digest = None

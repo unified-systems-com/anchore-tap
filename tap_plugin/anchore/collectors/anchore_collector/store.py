@@ -22,6 +22,7 @@ from tap_grid.registry import get_model_class
 from tap_plugin.anchore import keys
 from tap_plugin.anchore.models.finding import AnchoreFinding
 from tap_plugin.anchore.models.image import AnchoreImage
+from tap_plugin.anchore.models.malware_finding import AnchoreMalwareFinding
 from tap_plugin.anchore.models.policy_evaluation import AnchorePolicyEvaluation
 from tap_plugin.anchore.models.scan_run import AnchoreScanRun
 from tap_plugin.anchore.models.vex_annotation import AnchoreVexAnnotation
@@ -47,9 +48,16 @@ def current_findings(scanner_key: str, target_key: str) -> list[AnchoreFinding]:
     return list(AnchoreFinding.objects.filter(scanner_key=scanner_key, target_kind="image", target_key=target_key, state="current"))
 
 
+def current_malware_findings(scanner_key: str, image_digest: str) -> list[AnchoreMalwareFinding]:
+    """The malware findings a read of one image last reported and no read has since withdrawn."""
+    return list(AnchoreMalwareFinding.objects.filter(scanner_key=scanner_key, image_digest=image_digest, state="current"))
+
+
 def current_target_keys(scanner_key: str) -> set[str]:
-    """The images that have findings no read has withdrawn."""
-    return set(AnchoreFinding.objects.filter(scanner_key=scanner_key, target_kind="image", state="current").values_list("target_key", flat=True).distinct())
+    """The images that have findings, of vulnerabilities or of malware, no read has withdrawn."""
+    vulnerable = AnchoreFinding.objects.filter(scanner_key=scanner_key, target_kind="image", state="current").values_list("target_key", flat=True).distinct()
+    matched = AnchoreMalwareFinding.objects.filter(scanner_key=scanner_key, state="current").values_list("image_digest", flat=True).distinct()
+    return set(vulnerable) | set(matched)
 
 
 def held_image_records(scanner_key: str, digests: set[str]) -> dict[str, AnchoreImage]:
@@ -107,8 +115,12 @@ def known_vulnerabilities(ids: set[str]) -> set[str]:
     return set(ComplianceVulnerability.objects.filter(vuln_id__in=ids).values_list("vuln_id", flat=True))
 
 
-def natural_key_of(node: dict[str, Any]) -> dict[str, Any] | None:
+def natural_key_of(node: dict[str, Any], run_id: str | None = None) -> dict[str, Any] | None:
     """A staged node's ``{"entity_type", "key"}`` by its type's natural key, or None when it cannot be stated.
+
+    ``run_id`` is the collection job's id. A run-minted type's key holds core's ``tap_run_id``,
+    which the collector does not send and core stamps with that id when the run submits
+    (req-tap-cares-run-id), so the key of such a node is stated with it.
 
     None for a type that is not registered, one with no natural key, and a node missing a key
     field: an edge to such a node cannot be moved to another batch (req-anchore-limits-7).
@@ -131,6 +143,8 @@ def natural_key_of(node: dict[str, Any]) -> dict[str, Any] | None:
             return None
         else:
             value = values.get(name)
+        if value is None and name == "tap_run_id":
+            value = run_id
         if value is None:
             return None
         key[name] = value

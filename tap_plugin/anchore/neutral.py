@@ -70,6 +70,36 @@ def finding_node(ref: str, fields: dict[str, Any], dimensions: dict[str, str]) -
     return {"entity": {"ref": ref, "entity_type": FINDING_TYPE, "name": name, "dimensions": dict(dimensions)}, "node": node}
 
 
+def malware_source_key(fields: dict[str, Any]) -> str:
+    """What this plugin calls a malware finding: a digest of the word malware and the three values that key Anchore's own node.
+
+    The leading word keeps it apart from a vulnerability finding's key, which digests five values.
+    """
+    parts = ["malware", fields["scanner_key"], fields["image_digest"], fields["match_key"]]
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def malware_finding_node(ref: str, fields: dict[str, Any], dimensions: dict[str, str]) -> dict[str, Any]:
+    """The neutral finding for one Anchore malware finding (req-anchore-malware-5).
+
+    compliance_core's finding has no field for the kind of finding (compliance-core-tap#166), so none
+    is written: the name and the summary say it in words, and the kind is read through the edge to
+    Anchore's own record. No first_detected_at: Anchore's malware result carries no time.
+    """
+    name = f"{fields['signature']} in {fields['file_path']}"[:_MAX_NAME]
+    scanner = fields.get("malware_scanner")
+    node: dict[str, Any] = {
+        "source": SOURCE,
+        "source_key": malware_source_key(fields),
+        "name": name,
+        "summary": (f"malware signature match, {scanner}" if scanner else "malware signature match")[:_MAX_SUMMARY],
+        "status": _STATUS.get(fields.get("state") or "current", "open"),
+        "withdrawal_reason": fields.get("withdrawal_reason"),
+        "withdrawn_at": fields.get("withdrawn_at"),
+    }
+    return {"entity": {"ref": ref, "entity_type": FINDING_TYPE, "name": name, "dimensions": dict(dimensions)}, "node": node}
+
+
 def _has_fix(fix: Any) -> bool:
     return isinstance(fix, str) and bool(fix.strip()) and fix.strip() != _NO_FIX
 

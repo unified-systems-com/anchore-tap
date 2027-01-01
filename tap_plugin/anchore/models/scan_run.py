@@ -4,6 +4,7 @@ from typing import Any, ClassVar
 
 from django.db import models
 
+from tap_cares.runs import RunMinted
 from tap_grid.event_time import Interval
 from tap_grid.models import BaseModel
 
@@ -22,8 +23,12 @@ _OBJECT_OR_NULL = {"type": ["object", "null"]}
 _VERDICTS = ["pass", "warn", "error"]
 
 
-class AnchoreScanRun(BaseModel):
+class AnchoreScanRun(RunMinted, BaseModel):
     """One collection against one scanner: what was read, from what, and what was not.
+
+    A run-minted type (req-tap-cares-run-id): core supplies ``tap_run_id``, the id of the collection
+    job that wrote the node, and stamps it when the run submits. The key is the scanner and that id.
+    The collector sends no run id of its own.
 
     A finding is judged against the run that last saw it, so the run records the probe results
     (version, status, feed freshness), the self-test verdict, and every scope read or not read.
@@ -40,7 +45,7 @@ class AnchoreScanRun(BaseModel):
     )
     ENTITY_ICON: ClassVar[str] = "anchore-scan-run"
     DEFAULT_DIMENSIONS: ClassVar[dict[str, str]] = {"anchore.area": "run"}
-    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("scanner_key", "run_id")
+    NATURAL_KEY: ClassVar[tuple[str, ...]] = ("scanner_key", "tap_run_id")
     # The run is itself an event: it occurred from its start to its finish. These are the run's own
     # times, not the collection time of some other object (req-anchore-event-time-2).
     EVENT_TIME: ClassVar[Interval] = Interval(start="started_at", end="finished_at", kind="occurred")
@@ -54,7 +59,6 @@ class AnchoreScanRun(BaseModel):
 
     FIELD_CRUD_SCHEMA: ClassVar[dict[str, Any]] = {
         "scanner_key": {"type": "string", "minLength": 1},
-        "run_id": {"type": "string", "minLength": 1},
         "started_at": {"type": ["string", "null"]},
         "finished_at": {"type": ["string", "null"]},
         "reported_version": {"type": ["string", "null"]},
@@ -75,10 +79,9 @@ class AnchoreScanRun(BaseModel):
         name: {"validation": "jsonschema", "schema": schema}
         for name, schema in FIELD_CRUD_SCHEMA.items()
     }
-    CREATE_REQUIRED: ClassVar[list[str]] = ["scanner_key", "run_id"]
+    CREATE_REQUIRED: ClassVar[list[str]] = ["scanner_key"]
 
     scanner_key = models.CharField(max_length=1024, db_index=True, help_text="The scanner this run read (credential.scanner_key).")
-    run_id = models.CharField(max_length=64, help_text="Identity within the scanner: an id the collector mints once per run.")
     started_at = models.DateTimeField(null=True, blank=True, default=None, help_text="When the collector began the run; null when unobserved.")
     finished_at = models.DateTimeField(null=True, blank=True, default=None, help_text="When the run ended; null while unfinished or unobserved.")
     reported_version = models.CharField(
@@ -115,7 +118,7 @@ class AnchoreScanRun(BaseModel):
         db_table = "anchore_scan_run"
 
     def get_name(self) -> str:
-        return f"run {self.run_id}" if self.run_id else ""
+        return f"run {self.tap_run_id}" if self.tap_run_id else ""
 
     def __str__(self) -> str:
         return self.get_name()

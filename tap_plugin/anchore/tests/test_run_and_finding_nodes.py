@@ -25,7 +25,9 @@ DIGEST = "sha256:" + "ab" * 32
 
 API_ROOT = canonical_root("https://Anchore.Example:8228/v2")
 SCANNER = {"scanner_key": SCANNER_KEY, "instance_name": "anchore-test", "api_root": API_ROOT, "account": "demo"}
-RUN = {"scanner_key": SCANNER_KEY, "run_id": "run-1"}
+#: Outside a run nothing stamps the run id, so these rows supply a well-formed one themselves (req-tap-cares-run-id).
+RUN_ID = "0192f0a0-0000-7000-8000-000000000001"
+RUN = {"scanner_key": SCANNER_KEY, "tap_run_id": RUN_ID}
 FINDING = {
     "scanner_key": SCANNER_KEY,
     "vulnerability_id": "CVE-2024-0001",
@@ -81,7 +83,7 @@ class TestScanRun:
     def test_create_and_display(self):
         node = _create("anchore__anchore_scan_run", RUN)
         node.entity.refresh_from_db()
-        assert node.entity.name == "run run-1"
+        assert node.entity.name == f"run {RUN_ID}"
         assert dimension_view(node.entity).get("anchore.area") == "run"
 
     def test_everything_unread_is_null(self):
@@ -96,16 +98,16 @@ class TestScanRun:
     def test_a_scope_not_read_names_its_reason(self):
         ok = {**RUN, "scopes_not_read": [{"scope": DIGEST, "reason": "analysis not complete"}]}
         assert create_node("anchore__anchore_scan_run", ok).success
-        assert not create_node("anchore__anchore_scan_run", {**RUN, "run_id": "run-2", "scopes_not_read": [{"scope": DIGEST}]}).success
+        assert not create_node("anchore__anchore_scan_run", {**RUN, "tap_run_id": "0192f0a0-0000-7000-8000-000000000002", "scopes_not_read": [{"scope": DIGEST}]}).success
 
     def test_selftest_verdict_is_closed(self):
         assert not create_node("anchore__anchore_scan_run", {**RUN, "selftest_verdict": "ok"}).success
-        assert create_node("anchore__anchore_scan_run", {**RUN, "run_id": "run-3", "selftest_verdict": "warn"}).success
+        assert create_node("anchore__anchore_scan_run", {**RUN, "tap_run_id": "0192f0a0-0000-7000-8000-000000000003", "selftest_verdict": "warn"}).success
 
     def test_found_again_by_scanner_and_run(self):
         node = _create("anchore__anchore_scan_run", RUN)
         model = get_model_class("anchore__anchore_scan_run")
-        assert model.find_existing(scanner_key=SCANNER_KEY, run_id="run-1").pk == node.pk
+        assert model.find_existing(scanner_key=SCANNER_KEY, tap_run_id=RUN_ID).pk == node.pk
 
     def test_run_of_scanner_edge(self):
         run = _create("anchore__anchore_scan_run", RUN)

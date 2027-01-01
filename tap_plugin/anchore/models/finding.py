@@ -139,7 +139,7 @@ class AnchoreFinding(BaseModel):
 
     # State, kept apart from what Anchore said.
     state = models.CharField(max_length=16, null=True, blank=True, default=None, db_index=True, help_text="current while a read reports it; withdrawn once a successful read of its target no longer does, which is not a fix (req-anchore-states-6); resolved only on rows earlier versions wrote; null when never observed.")
-    last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run_id of the scan run that last saw this assertion.")
+    last_seen_run_id = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="The run that last saw this assertion: the id of its collection job, which is the scan run's tap_run_id, as text.")
     withdrawal_reason = models.TextField(null=True, blank=True, default=None, help_text="Why the finding was withdrawn, in compliance_core's conventions (not_returned: a successful read of its image no longer returned it); null while current.")
     withdrawn_at = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="When it was withdrawn: the start of the run that saw it gone, ISO 8601 with a time; null while current.")
 
@@ -149,8 +149,8 @@ class AnchoreFinding(BaseModel):
     suggested_fix_version = models.CharField(max_length=512, null=True, blank=True, default=None, help_text="Anchore's suggested_fix_version as returned; null when not carried.")
     fix_observed_at = models.CharField(max_length=64, null=True, blank=True, default=None, help_text="Anchore's fix_observed_at timestamp as the string returned; null when not carried.")
     will_not_fix = models.BooleanField(null=True, blank=True, default=None, help_text="Anchore's will_not_fix; null when not carried, never false by default.")
-    is_kev = models.BooleanField(null=True, blank=True, default=None, help_text="Anchore's is_kev flag; null when not carried.")
-    epss = models.JSONField(null=True, blank=True, default=None, help_text="Anchore's epss list (epss and percentile entries) as returned; [] when observed empty, null when not carried. Source: the image vulnerabilities response.")
+    is_kev = models.BooleanField(null=True, blank=True, default=None, help_text="Anchore's is_kev flag, from the entry's top level where it carries one and otherwise from its nvd_data entries (true if any says true, false if one says false and none true); null when neither carries it.")
+    epss = models.JSONField(null=True, blank=True, default=None, help_text="Anchore's epss list (epss and percentile entries) as returned, from the entry's top level where it carries one and otherwise gathered from its nvd_data entries; [] when observed empty, null when neither carries it. Source: the image vulnerabilities response.")
     nvd_data = models.JSONField(null=True, blank=True, default=None, help_text="Anchore's nvd_data list as returned, every entry kept; null when not carried. Source: the image vulnerabilities response.")
     vendor_data = models.JSONField(null=True, blank=True, default=None, help_text="Anchore's vendor_data list as returned, every entry kept; null when not carried. Source: the image vulnerabilities response.")
     annotation_status = models.CharField(max_length=32, null=True, blank=True, default=None, help_text="Anchore's annotation_status as returned.")
