@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.1](https://github.com/unified-systems-com/anchore-tap/compare/v0.8.0...v0.8.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* require tap 0.10.0 ([5618c48](https://github.com/unified-systems-com/anchore-tap/commit/5618c48b17c700f98c777a48e50d6a90f92a392f))
+* require tap 0.10.0 ([02b7547](https://github.com/unified-systems-com/anchore-tap/commit/02b7547b83863a4136c5ed0a557a2a9d99de5415))
+
 ## [0.8.0](https://github.com/unified-systems-com/anchore-tap/compare/v0.7.0...v0.8.0) (2027-01-01)
 
 
