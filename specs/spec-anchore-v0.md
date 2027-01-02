@@ -501,7 +501,7 @@ A match reported again after it was withdrawn is `current` again. The neutral fi
 
 **What a run says.** One `MALWARE_FINDINGS` line when there is anything to say: findings read, images whose scan ran, file records written, findings with no file, findings withdrawn, and held findings left alone because the read did not say their scanner ran. A malware read that did not return a usable answer is a `MALWARE_NOT_READ` shortfall and the scope ends partial, like an ancestor, policy or VEX read (`req-anchore-run-report-2`). The run counts `malware_findings` and `malware_withdrawn`.
 
-**Dependencies.** `computing_core` 0.18.0 for the keyed file. tap 0.10.0-rc.2 for `ENDED_BY`.
+**Dependencies.** `computing_core` 0.18.0 for the keyed file. tap 0.10.0 for `ENDED_BY`.
 
 #### Acceptance Criteria
 

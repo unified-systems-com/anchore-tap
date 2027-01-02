@@ -36,7 +36,7 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
-## Upgrading to malware scan results and the core run id (tap 0.10.0-rc.2)
+## Upgrading to malware scan results and the core run id (tap 0.10.0)
 
 This release is a breaking change for the scan run, and it adds one read per image.
 
@@ -63,7 +63,7 @@ inspection lists the scan run under its job. Anything of yours that reads `run_i
 Anchore runs its malware scanner only when it analyzes images itself (centralized analysis) and the scanner is turned on
 there; that is Anchore's configuration, not this plugin's.
 
-This release needs tap 0.10.0-rc.2 or later, computing_core 0.18.0 or later, and, where aws_core is installed, aws_core
+This release needs tap 0.10.0 or later, computing_core 0.18.0 or later, and, where aws_core is installed, aws_core
 0.12.1 or later.
 
 ## Upgrading to withdrawal of images that stopped running or left Anchore (tap 0.10)
@@ -155,7 +155,7 @@ and Anchore-native documents are recorded only, and a CycloneDX document over th
 
 ## Upgrading to tap 0.7
 
-The floor is tap 0.10.0-rc.2: a type declares what ends it and the scan run carries core's run id (see the first section above), on top of rc.1, where the collector declares to core what a run resolves by absence and every edge type declares at most one live edge per source. The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.18.0, for the keyed file, and compliance_core 0.10.0, the first release of it that runs on tap 0.10. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
+The floor is tap 0.10.0: a type declares what ends it and the scan run carries core's run id (see the first section above), on top of rc.1, where the collector declares to core what a run resolves by absence and every edge type declares at most one live edge per source. The CI record carries the boot-record `identity` block (tap#1759), and the plugin pins computing_core 0.18.0, for the keyed file, and compliance_core 0.10.0, the first release of it that runs on tap 0.10. The envelope's `instance_name` and `base_url` are declared to core as the instance's name and address, so core refuses a run when two envelopes naming one instance disagree on the address. A run that reaches the instance at a different address from the last run writes what it reads but resolves nothing by absence, and ends partial with reason `identity_drift`; the next run at the new address resolves as usual.
 
 ## Upgrading to tap 0.6
 
