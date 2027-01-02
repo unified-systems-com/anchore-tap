@@ -346,7 +346,7 @@ class TestWhatIsRefused:
         run_against(monkeypatch, Instance(), config)
         recorded = AnchoreScanRun.objects.get().settings
         assert recorded["run_configuration"] == {"entity_id": str(config.run_configuration_entity_id), "version": 1}
-        assert recorded["limits"] == {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}}
+        assert recorded["limits"] == {"max_response_mib": 64, "max_batch_rows": 5000, "run_time": {"kind": "unlimited"}, "max_concurrent_requests": 4}
 
     def test_an_account_core_refuses_ends_the_run_before_any_batch(self, secrets, monkeypatch):
         from tap_cares.run_record import AccountMismatchError

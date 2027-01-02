@@ -224,6 +224,12 @@ class ReadOnlyClient:
         elif auth.bearer_header is not None:
             session.headers["Authorization"] = auth.bearer_header
         self._session = session
+        self._throttled = 0
+
+    @property
+    def throttled(self) -> int:
+        """How many replies were 429 so far, retried or not. Counted for the run report and changes no read."""
+        return self._throttled
 
     def close(self) -> None:
         self._session.close()
@@ -265,6 +271,7 @@ class ReadOnlyClient:
                 raise RequestFailed(f"{self._credential.qualified}: GET {path} failed: {type(exc).__name__}", last) from None
             if reply is not None:
                 last = reply
+                self._throttled += reply.status == 429
                 if reply.status != 429 and not 500 <= reply.status < 600:
                     return reply
                 reason = f"HTTP {reply.status}"

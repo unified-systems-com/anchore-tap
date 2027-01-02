@@ -37,6 +37,7 @@ Spec: specs/spec-anchore-v0.md (req-anchore-findings, -probe, -selftest, -states
 
 import copy
 import json
+import threading
 import time
 import uuid
 from urllib.parse import unquote
@@ -44,9 +45,11 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from collections import Counter
-from collections.abc import Callable
-from typing import Any, ClassVar
+from collections import Counter, deque
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from itertools import repeat
+from typing import Any, ClassVar, Protocol
 
 from tap_cares.collectors import CeilingExceeded, CollectorBase, CollectorConfig, run_with_ceiling
 from tap_cares.run_context import CollectionContext
@@ -63,7 +66,7 @@ from tap_plugin.computing_core.sbom.parser import PACKAGE_PURL_TYPES
 from tap_plugin.computing_core.sbom.verification import PLAINTEXT_SOURCES_ENV, plaintext_sources_allowed
 from tap_plugin.anchore import scope as scoping
 from tap_cares.collectors.readiness import CollectorReadinessStatus, CollectorSelfTestResult, check_fail, check_pass
-from tap_plugin.anchore.client import TOTAL_BUDGET_SECONDS, ClientError, ReadOnlyClient, fill
+from tap_plugin.anchore.client import TOTAL_BUDGET_SECONDS, ClientError, ReadOnlyClient, Reply, fill
 from tap_plugin.anchore.collectors.anchore_collector import decompose, store
 from tap_plugin.anchore.collectors.anchore_collector.gate import previous_spec_served, run_selftest
 from tap_plugin.anchore.collectors.anchore_collector.manifest import Source, shipped_manifest
@@ -113,6 +116,7 @@ _SITE_ACCOUNT_CONFIRMED = "a1cc"
 _SITE_WRITE_REFUSED = "d7e2"
 _SITE_WITHDRAWALS = "3e9a"
 _SITE_MALWARE = "4c1e"
+_SITE_THROTTLED = "a45a"
 
 #: The run's one scope is the account its configuration names (TAP convention `account`).
 _SCOPE_KIND = "account"
@@ -398,8 +402,91 @@ class Failure:
         return self.status in (400, 422)
 
 
-def _get_json(client: ReadOnlyClient, extract: dict[str, Any], source: Source, path: str, params: dict[str, Any] | None = None) -> tuple[Any, Failure | None]:
+class Reader(Protocol):
+    """What the collector's reads need of a client: GET, and nothing else."""
+
+    def get(self, path: str, *, params: dict[str, Any] | None = None, accept: str = "application/json", account_header: bool = True) -> Reply: ...
+
+
+class _Stopped(Exception):
+    """The run stopped reading ahead; the worker leaves its image as it is."""
+
+
+def _read_key(path: str, params: dict[str, Any] | None) -> tuple[Any, ...]:
+    return (path, tuple(sorted((params or {}).items())))
+
+
+class _Ahead:
+    """One image's reads, made ahead of its turn by a worker and kept for the run's thread (req-anchore-limits-10).
+
+    A worker fills it through ``_fetch_image``, which touches nothing but the client. The run's thread
+    then reads the image through it with the code it has always used, and each kept answer is handed
+    back once in place of a request. A read the worker did not make is made live, so a difference
+    between the two costs a request and never an answer. Whether the run's time limit had passed is
+    kept too, as the worker found it: an image whose reads started before the limit is finished.
+    """
+
+    def __init__(self, live: Reader, stop: threading.Event) -> None:
+        self.live = live
+        self._stop = stop
+        self._filling = True
+        self._json: dict[tuple[Any, ...], tuple[Any, Failure | None]] = {}
+        self._raw: dict[tuple[Any, ...], Reply | Exception] = {}
+        self._past: dict[str, bool] = {}
+
+    def hand_to(self, live: Reader) -> "_Ahead":
+        """The worker is done: from here a kept answer is handed back, and a missing one is read through ``live``."""
+        self.live, self._filling = live, False
+        return self
+
+    def past(self, what: str, deadline: float | None) -> bool:
+        if what not in self._past:
+            self._past[what] = deadline is not None and _monotonic() >= deadline
+        return self._past[what]
+
+    def get_json(self, extract: dict[str, Any], source: Source, path: str, params: dict[str, Any] | None) -> tuple[Any, Failure | None]:
+        key = (source.id, *_read_key(path, params))
+        if not self._filling:
+            kept = self._json.pop(key, None)
+            return kept if kept is not None else _read_json(self.live, extract, source, path, params)
+        if self._stop.is_set():
+            raise _Stopped
+        self._json[key] = _read_json(self.live, extract, source, path, params)
+        return self._json[key]
+
+    def fetch(self, path: str, what: str) -> None:
+        """Worker side of a read the run's thread makes with ``client.get``: the reply is kept, or what the read raised."""
+        if self._stop.is_set():
+            raise _Stopped
+        try:
+            self._raw[_read_key(path, None)] = _bounded(lambda: self.live.get(path), what)
+        except (CeilingExceeded, ClientError) as exc:
+            self._raw[_read_key(path, None)] = exc
+
+    def get(self, path: str, *, params: dict[str, Any] | None = None, accept: str = "application/json", account_header: bool = True) -> Reply:
+        kept = self._raw.pop(_read_key(path, params), None) if accept == "application/json" and account_header else None
+        if kept is None:
+            return self.live.get(path, params=params, accept=accept, account_header=account_header)
+        if isinstance(kept, Exception):
+            raise kept
+        return kept
+
+
+def _past(client: Reader, what: str, deadline: float | None) -> bool:
+    """Whether the run's time limit had passed when this read came up: as the worker found it for an image read ahead, else now."""
+    if isinstance(client, _Ahead):
+        return client.past(what, deadline)
+    return deadline is not None and _monotonic() >= deadline
+
+
+def _get_json(client: Reader, extract: dict[str, Any], source: Source, path: str, params: dict[str, Any] | None = None) -> tuple[Any, Failure | None]:
     """(body, None) for a read that returned the committed shape, else (None, why). Never raises for what the instance does."""
+    if isinstance(client, _Ahead):
+        return client.get_json(extract, source, path, params)
+    return _read_json(client, extract, source, path, params)
+
+
+def _read_json(client: Reader, extract: dict[str, Any], source: Source, path: str, params: dict[str, Any] | None) -> tuple[Any, Failure | None]:
     try:
         reply = _bounded(lambda: client.get(path, params=params), source.id)
     except CeilingExceeded:
@@ -423,6 +510,102 @@ def _image_entries(body: Any) -> list[Any] | None:
 
 #: A digest is the finding's target key; a longer one cannot be held, so the image is unidentified.
 _MAX_DIGEST = 512
+
+
+def _fetch_image(ahead: _Ahead, extract: dict[str, Any], by_id: dict[str, Source], settings: Any, deadline: float | None, image: dict[str, Any], digest: str) -> None:
+    """Make one image's reads ahead, in the order ``AnchoreCollector._image`` makes them, keeping each answer.
+
+    It repeats that method's conditions for which reads are made and decides nothing that is written. A
+    test holds the two together: the requests of a run are the same at any ``limits.max_concurrent_requests``.
+    """
+    if ahead.past("image", deadline) or image.get("analysis_status") != "analyzed":
+        return
+    source = by_id["image_vulnerabilities"]
+    vuln_path = fill(source.path, image_digest=digest, vuln_type="all")
+    filtered = {"vendor_only": "true" if settings.vendor_only else "false"}
+    body, failure = ahead.get_json(extract, source, vuln_path, {**filtered, "base_digest": "auto"})
+    if failure is not None and failure.refused:
+        body, failure = ahead.get_json(extract, source, vuln_path, filtered)
+    if failure is not None and failure.incompatible:
+        return
+    sboms = [(fill(by_id[source_id].path, image_digest=digest), source_id) for source_id in decompose.SBOM_FORMATS]
+    if failure is not None or not isinstance(body, dict) or not isinstance(body.get("vulnerabilities"), list):
+        for path, source_id in sboms:
+            ahead.fetch(path, source_id)
+        return
+    plain = decompose.OCI_DIGEST.fullmatch(digest) is not None
+    if plain:
+        ahead.get_json(extract, by_id["image_ancestors"], fill(by_id["image_ancestors"].path, image_digest=digest), None)
+        policy = by_id["image_policy_check"]
+        for image_tag in decompose.image_tags(image):
+            if ahead.past(f"policy:{image_tag}", deadline):
+                continue
+            _, failure = ahead.get_json(extract, policy, fill(policy.path, image_digest=digest), {"tag": image_tag, "base_digest": "auto"})
+            if failure is not None and failure.refused:
+                ahead.get_json(extract, policy, fill(policy.path, image_digest=digest), {"tag": image_tag})
+    for path, source_id in sboms:
+        ahead.fetch(path, source_id)
+    if plain:
+        ahead.get_json(extract, by_id["image_vuln_annotations"], fill(by_id["image_vuln_annotations"].path, image_digest=digest), None)
+    malware = by_id.get("image_malware")
+    if malware is not None and not ahead.past("malware", deadline):
+        ahead.get_json(extract, malware, fill(malware.path, image_digest=digest), None)
+
+
+class _Fetcher:
+    """Reads images ahead of the run's thread, ``width`` at once (req-anchore-limits-10).
+
+    Each worker thread has its own client, so no connection or session is shared between threads, and a
+    worker makes one image's reads one after another, so at most ``width`` requests are open at once.
+    ``each`` hands the images back in the order given, and starts the next only when one has been taken
+    and used, so at most ``width`` images' answers are held at once.
+    """
+
+    def __init__(self, credential: Credential, width: int, fetch: Callable[[_Ahead, str], None]) -> None:
+        self._credential = credential
+        self._width = width
+        self._fetch = fetch
+        self._pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="anchore-fetch")
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._clients: list[ReadOnlyClient] = []
+        self._stop = threading.Event()
+
+    def _client(self) -> ReadOnlyClient:
+        client: ReadOnlyClient | None = getattr(self._local, "client", None)
+        if client is None:
+            client = self._local.client = ReadOnlyClient(self._credential)
+            with self._lock:
+                self._clients.append(client)
+        return client
+
+    def _one(self, digest: str) -> _Ahead:
+        ahead = _Ahead(self._client(), self._stop)
+        try:
+            self._fetch(ahead, digest)
+        except _Stopped:
+            pass
+        return ahead
+
+    def each(self, digests: list[str], live: Reader) -> Iterator[Reader]:
+        waiting: deque[Future[_Ahead]] = deque()
+        rest = iter(digests)
+        while True:
+            for digest in rest:
+                waiting.append(self._pool.submit(self._one, digest))
+                if len(waiting) >= self._width:
+                    break
+            if not waiting:
+                return
+            yield waiting.popleft().result().hand_to(live)
+
+    def close(self) -> int:
+        """Stop reading ahead and wait for the reads in flight; how many requests the workers' clients saw answered 429."""
+        self._stop.set()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        for client in self._clients:
+            client.close()
+        return sum(client.throttled for client in self._clients)
 
 
 def add_instance_name(settings: dict[str, Any]) -> dict[str, Any]:
@@ -481,6 +664,15 @@ def require_vendor_only_setting(settings: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+def allow_concurrent_requests(settings: dict[str, Any]) -> dict[str, Any]:
+    """Run configuration version 5 -> 6: unchanged.
+
+    Version 6 adds ``limits.max_concurrent_requests``, which is optional and defaults to 4 by the
+    owner's ruling (George, 2027-01-01), so a version 5 configuration needs nothing and runs as it is.
+    """
+    return settings
+
+
 @dataclass
 class ImageSbom:
     """What one image's CycloneDX SBOM gave this run: its packages and the document that was parsed (empty when none)."""
@@ -502,13 +694,14 @@ class AnchoreCollector(CollectorBase):
 
     # The run configuration (req-anchore-run-configuration, req-tap-cares-runconfig-schema-1).
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = settings_schema()
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 5
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 6
     # Version 2 added the required instance_name (anchore-tap#106); version 3 moved it to the envelope (ruled
     # 2026-12-06). A step sees only the settings, never the envelope: a version 1 configuration passes, and one
     # still holding the name is refused until the operator moves it, so a name is never discarded unseen.
     # Version 4 requires sbom.plaintext_sources (Q97d) and refuses a configuration that does not state it.
     # Version 5 requires vulnerabilities.vendor_only (anchore-tap#128) and refuses one that does not state it.
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope, 4: require_sbom_setting, 5: require_vendor_only_setting}
+    # Version 6 adds the optional limits.max_concurrent_requests (default 4); a version 5 configuration passes unchanged.
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {2: add_instance_name, 3: move_instance_name_to_envelope, 4: require_sbom_setting, 5: require_vendor_only_setting, 6: allow_concurrent_requests}
     # Two runs of one configuration read the same scanner and would resolve each other's findings
     # from reads taken at different times, so they do not overlap.
     OVERLAP_WITHIN_CONFIGURATION: ClassVar[bool] = False
@@ -573,6 +766,7 @@ class AnchoreCollector(CollectorBase):
         self._refused: list[str] = []
         self._max_rows = credential.settings.max_batch_rows
         self._inventory_held: tuple[dict[str, Any], list[str]] | None = None
+        self._throttled_ahead = 0
         try:
             scanner = self._scan(credential, "s0", shared)
         except _ScannerSkipped as exc:
@@ -803,6 +997,11 @@ class AnchoreCollector(CollectorBase):
                 self._report.warn(_SITE_STALE_FEEDS, "FEED_STALE", f"{credential.qualified}: feed {stale['feed']} group {stale['group']} last synced {stale['age_seconds']} seconds ago.", message_data=stale)
 
             self._images(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, started, deadline)
+            throttled = client.throttled + self._throttled_ahead
+            if throttled:
+                # Reporting only: each such request was retried as always, and nothing is paced or narrowed for it.
+                width = credential.settings.max_concurrent_requests
+                self._report.warn(_SITE_THROTTLED, "REQUESTS_THROTTLED", f"{credential.qualified}: Anchore answered {throttled} request(s) with 429 (too many requests) while limits.max_concurrent_requests was {width}. Each was retried; one that was still refused is listed as not read. Lower limits.max_concurrent_requests if this repeats.", message_data={"count": throttled, "max_concurrent_requests": width})
 
         # The running inventory is its own write: it links to image hosts the image writes landed, and a
         # refusal of it must not take the run record with it (req-anchore-limits-9).
@@ -830,7 +1029,7 @@ class AnchoreCollector(CollectorBase):
         self._flush(out, "run record", "run")
         return out
 
-    def _images(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None = None) -> None:
+    def _images(self, client: Reader, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None = None) -> None:
         # The image list is a required source (req-anchore-selftest-6): without it there is no walk, so the
         # scanner stops with nothing written rather than recording a run that read nothing.
         listed, failure = _get_json(client, extract, by_id["images"], by_id["images"].path)
@@ -874,22 +1073,31 @@ class AnchoreCollector(CollectorBase):
             "inventory_stale": running.stale if running is not None else None,
         }
         self._report.info(_SITE_SCOPE, "SCOPE_APPLIED", f"{credential.qualified}: {plan.images_selected} of {plan.images_listed} listed image(s) selected, {plan.images_out_of_scope} out of scope, {len(plan.not_in_anchore)} running digest(s) not in the image list, {running.out_of_repository if running is not None else 0} running record(s) outside the repository prefixes.", message_data={**out.run_fields, "inventory_out_of_repository": running.out_of_repository if running is not None else None})
-        for index, digest in enumerate(plan.digests):
-            # One write per image, as soon as it is read (req-anchore-limits-9): what the image staged,
-            # and the shared records it was first to name, land before the next image is read.
-            held, read_before = self._snapshot(out), len(read)
-            self._image(client, credential, extract, by_id, run_id, out, read, not_read, tag, shared, settings, deadline, chosen[digest], index, digest, tally, started)
-            done = self._flush(out, f"image {index + 1} of {len(plan.digests)}", f"image:{digest}")
-            if not done and done.read_landed:
-                # What the image read is on the grid, so it counts as read; some of what it closed is not (anchore-tap#105).
-                not_read.append({"scope": f"resolution:{digest}", "reason": f"read and written, but the write was refused partway through what it closed: {done.closed} of {done.closing} withdrawal(s) and supersession(s) were written and the rest were left as they were"})
-            elif not done:
-                # What the image read did not all land, so the run record lists it as not read, not as read.
-                self._restore(out, held)
-                del read[read_before:]
-                out.images_not_read += 1
-                out.images_partly_written += done.partly
-                not_read.append({"scope": f"image:{digest}", "reason": f"read, but its write was refused partway: {done.landed_text} and stay on the grid, the rest was not written, and nothing of it was withdrawn; it is counted as not read" if done.partly else "read, but its write was refused; its findings were left as they were"})
+        # At most limits.max_concurrent_requests requests are open at once (req-anchore-limits-10). Above 1,
+        # workers make the images' reads ahead and only that: each image is still applied and written here, on
+        # the run's thread, in list order, through the same code. At 1 nothing is read ahead.
+        fetcher = _Fetcher(credential, settings.max_concurrent_requests, lambda ahead, digest: _fetch_image(ahead, extract, by_id, settings, deadline, chosen[digest], digest)) if settings.max_concurrent_requests > 1 else None
+        try:
+            readers: Iterator[Reader] = fetcher.each(plan.digests, client) if fetcher is not None else repeat(client)
+            for index, (digest, reader) in enumerate(zip(plan.digests, readers)):
+                # One write per image, as soon as it is read (req-anchore-limits-9): what the image staged,
+                # and the shared records it was first to name, land before the next image is applied.
+                held, read_before = self._snapshot(out), len(read)
+                self._image(reader, credential, extract, by_id, run_id, out, read, not_read, tag, shared, settings, deadline, chosen[digest], index, digest, tally, started)
+                done = self._flush(out, f"image {index + 1} of {len(plan.digests)}", f"image:{digest}")
+                if not done and done.read_landed:
+                    # What the image read is on the grid, so it counts as read; some of what it closed is not (anchore-tap#105).
+                    not_read.append({"scope": f"resolution:{digest}", "reason": f"read and written, but the write was refused partway through what it closed: {done.closed} of {done.closing} withdrawal(s) and supersession(s) were written and the rest were left as they were"})
+                elif not done:
+                    # What the image read did not all land, so the run record lists it as not read, not as read.
+                    self._restore(out, held)
+                    del read[read_before:]
+                    out.images_not_read += 1
+                    out.images_partly_written += done.partly
+                    not_read.append({"scope": f"image:{digest}", "reason": f"read, but its write was refused partway: {done.landed_text} and stay on the grid, the rest was not written, and nothing of it was withdrawn; it is counted as not read" if done.partly else "read, but its write was refused; its findings were left as they were"})
+        finally:
+            if fetcher is not None:
+                self._throttled_ahead = fetcher.close()
         self._withdraw_absent(client, credential, extract, by_id, run_id, out, not_read, tag, shared, started, deadline, chosen, plan, running, inventory_read)
         # Everything after this point is the running inventory's write; held so a refusal of it can be undone.
         self._inventory_held = (self._snapshot(out), inventory_read)
@@ -967,7 +1175,7 @@ class AnchoreCollector(CollectorBase):
         if tally.skipped or tally.duplicates or tally.uncarried:
             self._report.warn(_SITE_ENTRIES, "ENTRIES_NOT_STORED", f"{credential.qualified}: {tally.skipped} entry(ies) named no usable identifier, {tally.duplicates} repeated an assertion already held, and {len(tally.uncarried)} response key(s) are not stored.", message_data={"skipped": tally.skipped, "duplicates": tally.duplicates, "uncarried_keys": sorted(tally.uncarried)})
 
-    def _withdraw_absent(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None, chosen: dict[str, dict[str, Any]], plan: scoping.ImagesToRead, running: scoping.Running | None, inventory_read: list[str]) -> None:
+    def _withdraw_absent(self, client: Reader, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, not_read: list[dict[str, str]], tag: str, shared: _Shared, started: datetime, deadline: float | None, chosen: dict[str, dict[str, Any]], plan: scoping.ImagesToRead, running: scoping.Running | None, inventory_read: list[str]) -> None:
         """Withdraw the findings of held images that stopped running, or that Anchore no longer holds (req-anchore-withdrawal).
 
         Both need the run's reconcile authority, which core hands the run through its context; without
@@ -1076,7 +1284,7 @@ class AnchoreCollector(CollectorBase):
         )
 
     @staticmethod
-    def _probe_image(client: ReadOnlyClient, extract: dict[str, Any], source: Source, digest: str) -> Probe:
+    def _probe_image(client: Reader, extract: dict[str, Any], source: Source, digest: str) -> Probe:
         """One read of one image, in core's probe terms: only a 404 says Anchore does not hold it."""
         body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest))
         if failure is None:
@@ -1121,7 +1329,7 @@ class AnchoreCollector(CollectorBase):
             return 0
         return len(rows)
 
-    def _image(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, settings: Any, deadline: float | None, image: dict[str, Any], index: int, digest: str, tally: _Tally, started: datetime) -> None:
+    def _image(self, client: Reader, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], run_id: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], tag: str, shared: _Shared, settings: Any, deadline: float | None, image: dict[str, Any], index: int, digest: str, tally: _Tally, started: datetime) -> None:
         """Read one selected image and stage everything about it: one unit of the run's writes (req-anchore-limits-9)."""
         scope = f"image:{digest}"
         # Anchore's own record of the image comes from the list already read, so it is written
@@ -1129,7 +1337,7 @@ class AnchoreCollector(CollectorBase):
         self._image_record(credential, image, digest, f"{tag}:i{index}", out, shared)
         # The record staged just above: the malware read, when it answers, says on it whether the scan ran.
         record = next(node for node in reversed(out.nodes) if node["entity"]["ref"] == f"{tag}:i{index}")
-        if deadline is not None and _monotonic() >= deadline:
+        if _past(client, "image", deadline):
             # Out of time: not read is never clean, so each image left is named and nothing of it is withdrawn.
             not_read.append({"scope": scope, "reason": f"not read: the run reached its {settings.max_run_minutes}-minute limit (limits.run_time)"})
             out.images_not_read += 1
@@ -1212,7 +1420,7 @@ class AnchoreCollector(CollectorBase):
         tally.duplicates += result.duplicate_entries
         tally.uncarried |= result.uncarried_keys
 
-    def _running(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], started: datetime, read: list[str], not_read: list[dict[str, str]]) -> scoping.Running | None:
+    def _running(self, client: Reader, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], started: datetime, read: list[str], not_read: list[dict[str, str]]) -> scoping.Running | None:
         """The running selection from Anchore's inventory, or None when the inventory could not be read.
 
         None selects nothing (req-anchore-scope-9): a run never widens to every image because a selector
@@ -1236,11 +1444,11 @@ class AnchoreCollector(CollectorBase):
             self._shortfall(_SITE_INVENTORY_NOT_READ, "ECS_CONTAINERS_NOT_READ", f"{credential.qualified}: the ECS container list was not read ({why}); no ECS container was selected.")
         return scoping.select_running([item for item in items if isinstance(item, dict)], containers, credential.settings, started)
 
-    def _ecs_containers(self, client: ReadOnlyClient, extract: dict[str, Any], source: Source) -> tuple[list[dict[str, Any]], str | None]:
+    def _ecs_containers(self, client: Reader, extract: dict[str, Any], source: Source) -> tuple[list[dict[str, Any]], str | None]:
         """(every ECS container record, None), or ([], why) when the list could not be read whole."""
         return self._paged(client, extract, source, "containers")
 
-    def _paged(self, client: ReadOnlyClient, extract: dict[str, Any], source: Source, wrapper: str | tuple[str, ...]) -> tuple[list[dict[str, Any]], str | None]:
+    def _paged(self, client: Reader, extract: dict[str, Any], source: Source, wrapper: str | tuple[str, ...]) -> tuple[list[dict[str, Any]], str | None]:
         """(every record of a paged ECS list, None), or ([], why) when it could not be read whole.
 
         These lists are paged by a required ``page`` and document no end marker, so reading stops at
@@ -1298,7 +1506,7 @@ class AnchoreCollector(CollectorBase):
         if unusable or running.no_digest or running.ecs_without_inventory:
             self._report.warn(_SITE_INVENTORY_UNUSABLE, "INVENTORY_RECORDS_NOT_USED", f"{credential.qualified}: {running.no_digest} inventory record(s) named no usable digest, {unusable} named no usable type or context, and {running.ecs_without_inventory} ECS container(s) had no recent inventory item to take a last-seen time from.", message_data={"no_digest": running.no_digest, "unusable": unusable, "ecs_without_inventory": running.ecs_without_inventory})
 
-    def _kubernetes(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]], started: datetime) -> None:
+    def _kubernetes(self, client: Reader, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]], started: datetime) -> None:
         """With ``create.kubernetes``: write the Kubernetes objects behind the running containers (req-anchore-inventory-kubernetes).
 
         No other collector writes these types, so this plugin creates them and keeps them current:
@@ -1382,7 +1590,7 @@ class AnchoreCollector(CollectorBase):
             not_read.append({"scope": "create:kubernetes:unusable", "reason": f"{plan.unusable} Kubernetes container record(s) named no usable name, context or listed pod and were not written"})
         self._report.info(_SITE_KUBERNETES, "KUBERNETES_WRITTEN", f"{credential.qualified}: {counts['containers']} container(s) in {counts['pods']} pod(s), {counts['namespaces']} namespace(s), {counts['nodes']} node(s), {counts['clusters']} cluster(s); {counts['stale']} not seen recently, {counts['out_of_scope']} out of scope, {counts['unusable']} unusable, {counts['fallback_clusters']} cluster(s) keyed by name.", message_data=counts)
 
-    def _ecs_create(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], running: scoping.Running | None, out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
+    def _ecs_create(self, client: Reader, credential: Credential, extract: dict[str, Any], by_id: dict[str, Source], running: scoping.Running | None, out: _Scanner, tag: str, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
         """With ``create.ecs``: stage the aws_core ECS nodes the grid does not hold (req-anchore-shared-5, -11, -12).
 
         Off by default. Creation starts from the selected containers and reaches only the task,
@@ -1516,7 +1724,7 @@ class AnchoreCollector(CollectorBase):
             not_read.append({"scope": "link:ecs-containers:unresolved", "reason": f"{unresolved} ECS container(s) have no aws_core container on the grid and were not linked"})
         self._report.info(_SITE_ECS_LINK, "ECS_LINKED", f"{credential.qualified}: {out.ecs_links} ECS container(s) linked to their image, {unresolved} with no aws_core container on the grid.", message_data={"linked": out.ecs_links, "unresolved": unresolved})
 
-    def _ancestors(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source, digest: str, ref: str, out: _Scanner, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
+    def _ancestors(self, client: Reader, credential: Credential, extract: dict[str, Any], source: Source, digest: str, ref: str, out: _Scanner, shared: _Shared, read: list[str], not_read: list[dict[str, str]]) -> None:
         """Join an image to each image Anchore says forms its base layers (req-anchore-base-image-4, -5).
 
         ``BUILT_ON_IMAGE`` from this image's host to the ancestor's, whose host is written as a
@@ -1549,7 +1757,7 @@ class AnchoreCollector(CollectorBase):
             self._ensure_host(out, ancestor, f"{ref}:{number}:host", shared)
             out.edges.append(decompose.edge_between_keys(f"{ref}:{number}", "BUILT_ON_IMAGE__anchore", "computing_core__host", decompose.host_key(digest), "computing_core__host", decompose.host_key(ancestor)))
 
-    def _policy(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source, image: dict[str, Any], digest: str, run_id: str, ref: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], deadline: float | None = None) -> None:
+    def _policy(self, client: Reader, credential: Credential, extract: dict[str, Any], source: Source, image: dict[str, Any], digest: str, run_id: str, ref: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], deadline: float | None = None) -> None:
         """Read Anchore's policy evaluation of an image under each tag it carries (req-anchore-image-policy).
 
         Anchore evaluates under a tag, so there is one read per tag. The base image is asked for as it
@@ -1573,7 +1781,7 @@ class AnchoreCollector(CollectorBase):
         answered: dict[str, str] = {}
         for number, image_tag in enumerate(tags):
             scope = f"policy:{digest}:{image_tag}"
-            if deadline is not None and _monotonic() >= deadline:
+            if _past(client, f"policy:{image_tag}", deadline):
                 # An image can carry many tags; the run's limit holds between them as it does between images.
                 not_read.append({"scope": scope, "reason": f"not read: the run reached its {credential.settings.max_run_minutes}-minute limit (limits.run_time)"})
                 continue
@@ -1598,7 +1806,7 @@ class AnchoreCollector(CollectorBase):
             out.nodes.append(decompose.superseded_policy_node(row, f"{ref}:s{number}"))
             out.policy_superseded += 1
 
-    def _vex(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source, digest: str, run_id: str, ref: str, out: _Scanner, findings: list[dict[str, Any]], packages: set[tuple[str, str, str, str]], read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> None:
+    def _vex(self, client: Reader, credential: Credential, extract: dict[str, Any], source: Source, digest: str, run_id: str, ref: str, out: _Scanner, findings: list[dict[str, Any]], packages: set[tuple[str, str, str, str]], read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> None:
         """Read the VEX annotations Anchore holds on an image and link each to what it is about (req-anchore-vex).
 
         One read per image. Each annotation is joined to the findings of this read that carry its
@@ -1661,7 +1869,7 @@ class AnchoreCollector(CollectorBase):
                     out.vex_withdrawn += 1
         read.append(scope)
 
-    def _malware(self, client: ReadOnlyClient, credential: Credential, extract: dict[str, Any], source: Source | None, digest: str, run_id: str, ref: str, out: _Scanner, record: dict[str, Any], read: list[str], not_read: list[dict[str, str]], started: datetime, deadline: float | None) -> None:
+    def _malware(self, client: Reader, credential: Credential, extract: dict[str, Any], source: Source | None, digest: str, run_id: str, ref: str, out: _Scanner, record: dict[str, Any], read: list[str], not_read: list[dict[str, str]], started: datetime, deadline: float | None) -> None:
         """Read Anchore's malware scan result for an image (req-anchore-malware).
 
         One read per image read, where the committed contract offers the path. The image record says
@@ -1672,7 +1880,7 @@ class AnchoreCollector(CollectorBase):
         if source is None:
             return
         scope = f"malware:{digest}"
-        if deadline is not None and _monotonic() >= deadline:
+        if _past(client, "malware", deadline):
             not_read.append({"scope": scope, "reason": f"not read: the run reached its {credential.settings.max_run_minutes}-minute limit (limits.run_time); its malware findings were left as they were"})
             return
         body, failure = _get_json(client, extract, source, fill(source.path, image_digest=digest))
@@ -1952,7 +2160,7 @@ class AnchoreCollector(CollectorBase):
                 out.edges.append(decompose.edge_to_key(f"{ref}:vuln", "ABOUT_VULNERABILITY__anchore", ref, "compliance_core__compliance_vulnerability", {"vuln_id": node["node"]["vulnerability_id"]}))
                 out.vulnerability_links += 1
 
-    def _sboms(self, client: ReadOnlyClient, credential: Credential, by_id: dict[str, Source], digest: str, ref: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> ImageSbom:
+    def _sboms(self, client: Reader, credential: Credential, by_id: dict[str, Source], digest: str, ref: str, out: _Scanner, read: list[str], not_read: list[dict[str, str]], shared: _Shared) -> ImageSbom:
         """Record each SBOM format Anchore serves for an image as a document describing the image host.
 
         The body is hashed as received and never stored. The CycloneDX one is also parsed into the

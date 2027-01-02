@@ -36,6 +36,24 @@ what the pull left on the grid: counts and fixed-vocabulary shapes only, with ev
 selector withheld, so it can be pasted into an issue. If the report would print a value it read, it prints nothing
 and names only the kind of value it caught.
 
+## Upgrading to several requests at once (run configuration version 6)
+
+A run now reads its images several at a time. The new setting `limits.max_concurrent_requests` says how many requests
+to Anchore are open at once, and it is optional: left out, it is 4.
+
+- **Every existing run configuration changes behaviour without being edited.** After the upgrade it reads 4 images at
+  a time where it read one: 4 connections to Anchore, and up to 4 images' responses in memory at once (at most
+  4 × `limits.max_response_mib`). Set `limits.max_concurrent_requests` to 1 to keep reading one at a time.
+- Nothing else is needed. A version 5 run configuration is carried to version 6 as it is; it is not refused and does
+  not need saving again.
+- What a run writes and reports is the same at any number: images are still written one at a time, in the order
+  Anchore lists them.
+- The plugin sets no upper bound and does not pace requests. If Anchore answers requests with 429, the run says how
+  many in a `REQUESTS_THROTTLED` warning; each is retried as before, and an image whose read is still refused is
+  listed as not read with its findings left as they were. Lower the number if that warning repeats.
+- With a run time limit, the images already being read when the limit passes are finished and written; at 4, that
+  is up to 4 images where it was one.
+
 ## Upgrading to malware scan results and the core run id (tap 0.10.0)
 
 This release is a breaking change for the scan run, and it adds one read per image.
@@ -196,7 +214,7 @@ v0.2.0 moved to tap 0.6.1 and is breaking in three ways:
   out of it and create one configuration of `anchore:anchore` whose `secret_ref` names the envelope
   (`tap_cares.services.create_run_configuration`, which needs `cares.configure`, or a boot profile's
   `configurations` entry). Its settings hold the keys you took out, with the missing ones filled with the values
-  the plugin used before (`schemas/examples/anchore.settings.example.json`: 64 MiB, 5000 rows, no time limit,
+  the plugin used before (`schemas/examples/anchore.settings.example.json`: 64 MiB, 5000 rows, no time limit, 4 requests at once,
   Kubernetes on, ECS off, 24 hours, no excluded keys). One configuration is one instance and account; two
   accounts on one instance are two configurations naming the same envelope.
 - **Migrations reset** to one `0001_baseline` on tap_grid's `0001_baseline`. A grid from v0.1.11 or earlier is
@@ -249,6 +267,7 @@ Settings without it are refused. Every other setting is required too, except the
 | `inventory_max_age_hours` | How recently Anchore must have seen a record for it to count as running. 24 before run configurations. |
 | `limits.max_response_mib` | The largest response body read, in MiB, up to 1024; 64 before. A larger body is not read and is listed as not read. Raise it for very large SBOMs. |
 | `limits.max_batch_rows` | The most rows one batch of a run holds; 5000 before. A larger run is written as several batches, so one failed write does not lose the whole run. |
+| `limits.max_concurrent_requests` | Optional, default 4 (the owner's ruling). How many requests to Anchore a run has open at once while it reads images; 1 is one at a time, as every earlier version read. Any whole number of 1 or more; the plugin sets no upper bound. Images are still written one at a time in list order, so what a run writes and reports does not depend on it. A run opens this many connections and holds at most this many images' responses in memory, each up to `limits.max_response_mib`. Lower it if a run reports `REQUESTS_THROTTLED`. |
 | `limits.run_time` | How long a run may keep starting new image reads: `{"kind": "unlimited"}` states no limit, as before, and `{"kind": "minutes", "minutes": N}` sets one, 1 to 10080. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
 | `create.ecs` | True creates the `aws_core` ECS container, task, service and cluster nodes the grid lacks for the selected containers; false before. Read the spec's "Concerns to recognise in the field" first. |
 | `create.kubernetes` | Writes the Kubernetes cluster, namespace, node, pod and container objects behind the running containers in scope, into `computing_core`'s Kubernetes types; true before. |

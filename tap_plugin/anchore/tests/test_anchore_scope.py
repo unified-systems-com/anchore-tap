@@ -54,7 +54,7 @@ class TestSettings:
 
     def test_the_other_settings_default(self):
         got = runconfig.from_envelope(envelope(payload=data(scope={"running_only": True}))).settings
-        assert got == scope.Settings(running_only=True)
+        assert got == scope.Settings(running_only=True, max_concurrent_requests=4)
         assert got.create_kubernetes is True
         assert got.create_ecs is False
         assert got.inventory_max_age_hours == 24
@@ -72,7 +72,7 @@ class TestSettings:
             create={"kubernetes": False, "ecs": True},
         )
         got = runconfig.from_envelope(envelope(payload=payload)).settings
-        assert got == scope.Settings(False, ("123456789012",), ("prod-east/",), (f"{ECR}/platform/",), 6, False, True)
+        assert got == scope.Settings(False, ("123456789012",), ("prod-east/",), (f"{ECR}/platform/",), 6, False, True, max_concurrent_requests=4)
         assert got.has_running_selector
 
     @pytest.mark.parametrize(
