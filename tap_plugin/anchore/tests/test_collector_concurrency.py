@@ -172,7 +172,7 @@ def watch_reads_not_made_ahead(monkeypatch) -> list[str]:
 def mixed() -> Instance:
     """Five images that between them take every branch of an image's reads."""
     instance = images(5)
-    tagged, failing, unanalyzed, no_vex, no_malware = DIGESTS[:5]
+    tagged, failing, _, no_vex, no_malware = DIGESTS[:5]
     tags = [{"registry": "registry.example", "repo": "app", "tag": tag, "full_tag": f"registry.example/app:{tag}"} for tag in ("1.4", "latest")]
     instance.images[0]["image_detail"] = tags
     instance.policy[(tagged, "registry.example/app:1.4")] = 500

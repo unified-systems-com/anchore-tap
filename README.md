@@ -42,8 +42,11 @@ A run now reads its images several at a time. The new setting `limits.max_concur
 to Anchore are open at once, and it is optional: left out, it is 4.
 
 - **Every existing run configuration changes behaviour without being edited.** After the upgrade it reads 4 images at
-  a time where it read one: 4 connections to Anchore, and up to 4 images' responses in memory at once (at most
-  4 × `limits.max_response_mib`). Set `limits.max_concurrent_requests` to 1 to keep reading one at a time.
+  a time where it read one: 4 connections to Anchore, and the responses of up to 4 whole images in memory at once,
+  where it held one image's. An image is several responses (vulnerabilities, ancestors, one policy evaluation per
+  tag, three SBOMs, VEX annotations, malware) and `limits.max_response_mib` caps each one, so the most a run can hold
+  is 4 times everything one image returns, which for large SBOMs is well above 4 × `limits.max_response_mib`. Set
+  `limits.max_concurrent_requests` to 1 to keep reading one at a time.
 - Nothing else is needed. A version 5 run configuration is carried to version 6 as it is; it is not refused and does
   not need saving again.
 - What a run writes and reports is the same at any number: images are still written one at a time, in the order
@@ -267,7 +270,7 @@ Settings without it are refused. Every other setting is required too, except the
 | `inventory_max_age_hours` | How recently Anchore must have seen a record for it to count as running. 24 before run configurations. |
 | `limits.max_response_mib` | The largest response body read, in MiB, up to 1024; 64 before. A larger body is not read and is listed as not read. Raise it for very large SBOMs. |
 | `limits.max_batch_rows` | The most rows one batch of a run holds; 5000 before. A larger run is written as several batches, so one failed write does not lose the whole run. |
-| `limits.max_concurrent_requests` | Optional, default 4 (the owner's ruling). How many requests to Anchore a run has open at once while it reads images; 1 is one at a time, as every earlier version read. Any whole number of 1 or more; the plugin sets no upper bound. Images are still written one at a time in list order, so what a run writes and reports does not depend on it. A run opens this many connections and holds at most this many images' responses in memory, each up to `limits.max_response_mib`. Lower it if a run reports `REQUESTS_THROTTLED`. |
+| `limits.max_concurrent_requests` | Optional, default 4 (the owner's ruling). How many requests to Anchore a run has open at once while it reads images; 1 is one at a time, as every earlier version read. Any whole number of 1 or more; the plugin sets no upper bound. Images are still written one at a time in list order, so what a run writes and reports does not depend on it. A run opens this many connections and holds the responses of at most this many images in memory at once. An image is several responses (vulnerabilities, ancestors, one policy evaluation per tag, three SBOMs, VEX annotations, malware), each up to `limits.max_response_mib`, and all of an image's responses are kept until its turn, so the most memory held is this many whole images' responses, not this many single responses. Lower it if a run reports `REQUESTS_THROTTLED`. |
 | `limits.run_time` | How long a run may keep starting new image reads: `{"kind": "unlimited"}` states no limit, as before, and `{"kind": "minutes", "minutes": N}` sets one, 1 to 10080. Past it, the images left are listed as not read, their findings are left alone, and what was read is written. |
 | `create.ecs` | True creates the `aws_core` ECS container, task, service and cluster nodes the grid lacks for the selected containers; false before. Read the spec's "Concerns to recognise in the field" first. |
 | `create.kubernetes` | Writes the Kubernetes cluster, namespace, node, pod and container objects behind the running containers in scope, into `computing_core`'s Kubernetes types; true before. |
