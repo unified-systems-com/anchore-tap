@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.8.1" # x-release-please-version
+plugin_version = "0.8.2" # x-release-please-version
 requires_tap = ">=0.10.0"  # rc.2: a type declares what ends it (ENDED_BY, tap#2244), which the malware finding does, and the scan run is a run-minted type (RunMinted, tap_run_id). rc.1: scanner reconcile (tap#2228) and at_most_one_live_per_source on every edge type; a 0.10 grid is fresh only. Earlier floors: the fleet floor (tap#1760) with the boot-record identity block (tap#1759) and the instance-identity checks (tap#1862); 0001_baseline depends on tap_grid 0001_baseline (core v0.6.0, the migration reset), the collector declares a run configuration (tap#308), and it reports through the run context and run report core v0.6.4 hands it (tap#1459)
 slug = "anchore"
 name = "TAP Anchore"
@@ -57,4 +57,4 @@ pages = "grift/pages.grift.json"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in - depends_on closure + self at pinned revisions, credential-free. The consumer flips self to editable."
-sha256 = "7a7cba0b92ecb4ec515dff6ca9efb00420b82c54deddbc66e5d8d5d976c77732"
+sha256 = "a79f4f63562247d518c69f88eed31ec9169bbc5d70ff63aa3483d9b37ca750fe"

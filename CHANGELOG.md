@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.2](https://github.com/unified-systems-com/anchore-tap/compare/v0.8.1...v0.8.2) (2027-01-02)
+
+
+### Features
+
+* read several images at once (limits.max_concurrent_requests, default 4) ([10e449c](https://github.com/unified-systems-com/anchore-tap/commit/10e449c6fb895b66befd8511deefa57aaa4e78cd))
+* read several images at once (limits.max_concurrent_requests, default 4) ([3883765](https://github.com/unified-systems-com/anchore-tap/commit/3883765357e8a925aed7008b1bde227da76438f3))
+
+
+### Documentation
+
+* state the memory a run holds when reading ahead correctly ([7b70210](https://github.com/unified-systems-com/anchore-tap/commit/7b70210c37f051912f19df5c5e4a91e758781856))
+
 ## [0.8.1](https://github.com/unified-systems-com/anchore-tap/compare/v0.8.0...v0.8.1) (2027-01-02)
 
 
