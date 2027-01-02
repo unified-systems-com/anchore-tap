@@ -33,12 +33,12 @@ class TestSettings:
     def test_the_defaults_are_the_cap_as_it_was_and_no_time_limit(self):
         settings = credential().settings
         assert (settings.max_response_bytes, settings.max_run_minutes) == (64 * MIB, None)
-        assert settings.as_recorded()["limits"] == {"max_response_mib": 64, "run_time": {"kind": "unlimited"}, "max_batch_rows": 5000}
+        assert settings.as_recorded()["limits"] == {"max_response_mib": 64, "run_time": {"kind": "unlimited"}, "max_batch_rows": 5000, "max_concurrent_requests": 4}
 
     def test_the_envelope_sets_them(self):
         settings = credential(max_response_mib=256, run_time={"kind": "minutes", "minutes": 90}).settings
         assert (settings.max_response_bytes, settings.max_run_minutes) == (256 * MIB, 90)
-        assert settings.as_recorded()["limits"] == {"max_response_mib": 256, "run_time": {"kind": "minutes", "minutes": 90}, "max_batch_rows": 5000}
+        assert settings.as_recorded()["limits"] == {"max_response_mib": 256, "run_time": {"kind": "minutes", "minutes": 90}, "max_batch_rows": 5000, "max_concurrent_requests": 4}
 
     @pytest.mark.parametrize(
         "limits",
@@ -117,7 +117,8 @@ class TestResponseCap:
 @pytest.mark.django_db
 class TestRunTimeLimit:
     def test_past_the_limit_no_new_image_is_started_and_what_was_read_is_written(self, tmp_path, monkeypatch):
-        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}})
+        # One request at a time, so the clock is read in a fixed order; TestConcurrentRequests holds the limit above 1.
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}, "max_concurrent_requests": 1})
         # The clock is read once for the deadline, then once per image: 31 s in, then 62 s in.
         ticking(monkeypatch, 31)
         instance = two_images()
@@ -130,14 +131,14 @@ class TestRunTimeLimit:
         # The inventory steps that make further reads are not started, and say so.
         assert "1-minute limit" in not_read(run)["create:kubernetes"]
         assert not any("/kubernetes-" in str(call.url) for call in instance.transport.calls)
-        assert run.settings["limits"] == {"max_response_mib": 64, "run_time": {"kind": "minutes", "minutes": 1}, "max_batch_rows": 5000}
+        assert run.settings["limits"] == {"max_response_mib": 64, "run_time": {"kind": "minutes", "minutes": 1}, "max_batch_rows": 5000, "max_concurrent_requests": 1}
         # Anchore's record of an image comes from the list already read, so the image left unread still has one.
         from tap_plugin.anchore.models.image import AnchoreImage
 
         assert {image.image_digest for image in AnchoreImage.objects.all()} == {DIGEST, OTHER}
 
     def test_an_image_left_unread_keeps_its_findings_as_they_were(self, tmp_path, monkeypatch):
-        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}})
+        configure(tmp_path, monkeypatch, {"running_only": False}, limits={"run_time": {"kind": "minutes", "minutes": 1}, "max_concurrent_requests": 1})
         instance = two_images()
         ticking(monkeypatch, 1)
         run_against(monkeypatch, instance)
@@ -173,10 +174,22 @@ class TestConfigurationMigrations:
         with pytest.raises(ValueError, match="envelope"):
             move_instance_name_to_envelope({"account": "acct", "instance_name": "prod"})
 
-    def test_the_current_version_is_five(self):
+    def test_the_current_version_is_six(self):
         from tap_plugin.anchore.collectors.anchore_collector.collector import AnchoreCollector
 
-        assert AnchoreCollector.CONFIG_SCHEMA_VERSION == 5 and set(AnchoreCollector.CONFIG_MIGRATIONS) == {2, 3, 4, 5}
+        assert AnchoreCollector.CONFIG_SCHEMA_VERSION == 6 and set(AnchoreCollector.CONFIG_MIGRATIONS) == {2, 3, 4, 5, 6}
+
+    def test_a_version_five_configuration_runs_as_it_is(self):
+        """Version 6 only adds the optional limits.max_concurrent_requests: core carries a version 5 configuration to 6 unchanged, with no re-save."""
+        from tap_cares.run_configuration import assert_migrates
+
+        from tap_plugin.anchore.collectors.anchore_collector.collector import (
+            AnchoreCollector,
+        )
+
+        _, settings = runconfig.split(data())
+        assert "max_concurrent_requests" not in settings["limits"]
+        assert_migrates(AnchoreCollector, settings, settings, from_version=5)
 
     def test_a_version_three_configuration_is_refused_until_it_states_sbom_plaintext_sources(self):
         """Q97d: the choice is the operator's, with no default, so the 3 -> 4 step refuses rather than guesses."""

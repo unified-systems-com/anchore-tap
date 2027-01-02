@@ -21,6 +21,9 @@ MIB = 1024 * 1024
 DEFAULT_MAX_RESPONSE_MIB = 64
 #: The batch size the pure functions' tests assume; a run takes its value from the settings.
 DEFAULT_MAX_BATCH_ROWS = 5000
+#: How many requests a run has open at once when ``limits.max_concurrent_requests`` is left out
+#: (George, 2027-01-01: "default it to 4 at a time"). The one limit with a default.
+DEFAULT_MAX_CONCURRENT_REQUESTS = 4
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,9 @@ class Settings:
     max_run_minutes: int | None = None
     #: The most rows (nodes and edges) one batch of a run holds (req-anchore-limits-7).
     max_batch_rows: int = DEFAULT_MAX_BATCH_ROWS
+    #: How many requests a run has open at once while it reads images (req-anchore-limits-10). A run takes it
+    #: from the settings, or 4 when they leave it out; 1 here, one at a time, for the pure functions' tests.
+    max_concurrent_requests: int = 1
     #: Sent as vendor_only on every vulnerability read (req-anchore-vulnerability-filter); a run takes it
     #: from the settings, where it is required with no default. False here only for the pure functions' tests.
     vendor_only: bool = False
@@ -66,6 +72,8 @@ class Settings:
             max_response_bytes=limits["max_response_mib"] * MIB,
             max_run_minutes=run_minutes(limits["run_time"]),
             max_batch_rows=limits["max_batch_rows"],
+            # The one limit with a default: 4, by the owner's explicit ruling (George, 2027-01-01).
+            max_concurrent_requests=limits.get("max_concurrent_requests", DEFAULT_MAX_CONCURRENT_REQUESTS),
             running_only=scope["running_only"],
             aws_account_ids=tuple(scope.get("aws_account_ids", ())),
             context_prefixes=tuple(scope.get("context_prefixes", ())),
@@ -96,7 +104,7 @@ class Settings:
             "create": {"kubernetes": self.create_kubernetes, "ecs": self.create_ecs, "packages_from_findings": self.create_packages_from_findings},
             "sbom": {"plaintext_sources": self.sbom_plaintext_sources},
             "vulnerabilities": {"vendor_only": self.vendor_only},
-            "limits": {"max_response_mib": self.max_response_bytes // MIB, "run_time": run_time(self.max_run_minutes), "max_batch_rows": self.max_batch_rows},
+            "limits": {"max_response_mib": self.max_response_bytes // MIB, "run_time": run_time(self.max_run_minutes), "max_batch_rows": self.max_batch_rows, "max_concurrent_requests": self.max_concurrent_requests},
         }
 
 

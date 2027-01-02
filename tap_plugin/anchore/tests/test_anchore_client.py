@@ -126,7 +126,7 @@ class TestReadOnly:
 
     def test_the_client_exposes_get_and_nothing_that_writes(self):
         public = {n for n in dir(cl.ReadOnlyClient) if not n.startswith("_")}
-        assert public == {"close", "get"}
+        assert public == {"close", "get", "throttled"}
 
 
 class TestRedirects:

@@ -73,7 +73,7 @@
       "maximum": 8760
     },
     "limits": {
-      "description": "Resource limits for a run (req-anchore-limits). Every key is required. Strict: no other key is accepted.",
+      "description": "Resource limits for a run (req-anchore-limits). Every key is required except max_concurrent_requests, which is optional and defaults to 4 by the owner's explicit ruling (George, 2027-01-01), a stated exception to explicit-over-silent. Strict: no other key is accepted.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -88,6 +88,11 @@
           "type": "integer",
           "minimum": 100,
           "maximum": 200000
+        },
+        "max_concurrent_requests": {
+          "description": "How many requests to Anchore a run has open at once while it reads images. 1 is one at a time. Optional: left out, it is 4 (George, 2027-01-01). Any whole number of 1 or more; the plugin sets no upper bound. Images are still written one at a time, in the order Anchore lists them, so what a run writes and reports does not depend on this number. A run opens this many connections and holds the responses of at most this many images in memory at once. An image is several responses (vulnerabilities, ancestors, one policy evaluation per tag, three SBOMs, VEX annotations, malware), each up to max_response_mib, and all of them are kept until the image's turn, so the most held is this many whole images' responses, not this many single responses. Lower it if the run report says Anchore answered requests with 429.",
+          "type": "integer",
+          "minimum": 1
         },
         "run_time": {
           "description": "How long a run may keep starting new reads, stated as a choice so no limit is ever taken from an absence or a null (req-anchore-limits). {\"kind\": \"unlimited\"} states that a run has no time limit. {\"kind\": \"minutes\", \"minutes\": N} limits it to N minutes, 1 to 10080 (one week), counted from its first request; once passed, the read in flight finishes, every image not yet read is recorded as not read with its findings left as they were, and what was read is written.",
